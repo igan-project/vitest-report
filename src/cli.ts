@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
-import { parseArgs } from "node:util";
+import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { serve } from "./serve.js";
 import { analyzeFile } from "./size.js";
 
@@ -22,11 +22,35 @@ Commands:
     --open             Open it in the browser
 
   open [dir]         Same as serve --open
+
+  help               Show this help (also --help or -h, on any command)
 `;
 
 const fail = (message: string): never => {
   process.stderr.write(`${message}\n\n${HELP}`);
   process.exit(1);
+};
+
+/**
+ * Parses a command's arguments, `--help` (or `-h`) prints the usage, an unknown or malformed option
+ * is a usage error instead of a stack trace.
+ */
+const parse = <T extends ParseArgsOptionsConfig>(args: string[], options: T) => {
+  try {
+    const parsed = parseArgs({
+      args,
+      allowPositionals: true,
+      allowNegative: true,
+      options: { ...options, help: { type: "boolean", short: "h" } },
+    });
+    if ((parsed.values as Record<string, unknown>)["help"]) {
+      process.stdout.write(HELP);
+      process.exit(0);
+    }
+    return parsed;
+  } catch (error) {
+    return fail(`vitest-report: ${(error as Error).message}`);
+  }
 };
 
 const browse = (url: string) => {
@@ -42,17 +66,12 @@ const browse = (url: string) => {
 const [command, ...rest] = process.argv.slice(2);
 
 if (command === "size") {
-  const { values, positionals } = parseArgs({
-    args: rest,
-    allowPositionals: true,
-    options: {
-      out: { type: "string", default: "vitest-report" },
-      output: { type: "string" },
-      map: { type: "string" },
-      fold: { type: "string" },
-      "fold-objects": { type: "boolean", default: true },
-    },
-    allowNegative: true,
+  const { values, positionals } = parse(rest, {
+    out: { type: "string", default: "vitest-report" },
+    output: { type: "string" },
+    map: { type: "string" },
+    fold: { type: "string" },
+    "fold-objects": { type: "boolean", default: true },
   });
   const [bundle] = positionals;
   if (!bundle) fail("vitest-report size: missing the bundle path.");
@@ -72,13 +91,9 @@ if (command === "size") {
     `Size map: ${report.total} B minified, ${report.brotli} B brotli, ${report.files.length} files → ${relative(process.cwd(), output).startsWith("..") ? output : relative(process.cwd(), output)}`
   );
 } else if (command === "serve" || command === "open") {
-  const { values, positionals } = parseArgs({
-    args: rest,
-    allowPositionals: true,
-    options: {
-      port: { type: "string", default: "4173" },
-      open: { type: "boolean", default: false },
-    },
+  const { values, positionals } = parse(rest, {
+    port: { type: "string", default: "4173" },
+    open: { type: "boolean", default: false },
   });
   const dir = positionals[0] ?? "vitest-report";
   const port = Number(values.port);
