@@ -1,0 +1,6 @@
+{
+  "name": "fixture-lib",
+  "private": true,
+  "repository": "github:example/fixture-lib",
+  "type": "module"
+}

@@ -1,0 +1,399 @@
+import { readFileSync } from "node:fs";
+import { Window } from "happy-dom";
+import { describe, expect, test } from "vitest";
+import { resolveOptions } from "../../src/options.js";
+import { render, type ReportData } from "../../src/page/report.js";
+import type { BenchmarksReport, Meta, SizesReport, TestsReport } from "../../src/schema.js";
+import { renderTemplate } from "../../src/site.js";
+
+const read = <T>(path: string): T =>
+  JSON.parse(readFileSync(new URL(`../fixtures/${path}`, import.meta.url), "utf8")) as T;
+const template = readFileSync(new URL("../../src/page/index.html", import.meta.url), "utf8");
+
+const XSS = `<img src=x onerror="alert(1)">`;
+
+const page = (
+  data: Omit<ReportData, "config">,
+  options: Parameters<typeof resolveOptions>[0] = {}
+) => {
+  const config = resolveOptions({ subject: "antejs", ...options }, "/nowhere", {}).page;
+  const window = new Window({ url: "http://localhost/" });
+  const html = renderTemplate(template, config)
+    // NOTE: The test renders directly, without loading report.js or the fonts.
+    .replace(/<script type="module"[^>]*><\/script>/, "")
+    .replace(/<link[^>]*>/g, "");
+  window.document.write(html);
+  const document = window.document as unknown as Document;
+  render(document, { config, ...data });
+  return { document, config, window };
+};
+
+const reference = {
+  meta: read<Meta>("reference/meta.json"),
+  tests: read<TestsReport>("reference/tests.json"),
+  benchmarks: read<BenchmarksReport>("reference/benchmarks.json"),
+  sizes: read<SizesReport>("reference/sizes.json"),
+};
+
+describe("the report page", () => {
+  const { document } = page(reference, {
+    title: "antejs",
+    repository: "https://github.com/igan-project/ante",
+  });
+  const text = (selector: string) =>
+    document.querySelector(selector)?.textContent?.replace(/\s+/g, " ").trim();
+
+  test("has a headline sentence for tests, benchmarks and size", () => {
+    expect(text("#title")).toBe("antejs");
+    expect(text("#verdict")).toMatch(
+      /^[\d,]+ tests passing\. Fastest in \d+ of \d+ benchmarks\. \d+\.\d\d kB brotli\.$/
+    );
+  });
+
+  test("shows the run and the links", () => {
+    expect(text("#run")).toMatch(
+      /^Commit 4b9561f on main .*, run .* UTC with Node v\d+.* and Vitest 5\.0\.3\.$/
+    );
+    expect(document.querySelector("#run a")?.getAttribute("href")).toBe(
+      `https://github.com/igan-project/ante/commit/${reference.meta.sha}`
+    );
+    expect([...document.querySelectorAll("#links a")].map((link) => link.textContent)).toEqual([
+      "tests.json",
+      "benchmarks.json",
+      "sizes.json",
+      "Source",
+    ]);
+  });
+
+  test("draws one strip per test file and one square per test", () => {
+    expect(document.querySelectorAll("#tests .strip")).toHaveLength(reference.tests.files.length);
+    expect(document.querySelectorAll("#tests .cells i")).toHaveLength(
+      reference.tests.summary.total
+    );
+    expect(document.querySelector("#test-failures")).toBeNull();
+  });
+
+  test("renders one benchmark area per top-level describe with a card per scenario", () => {
+    const scenarios = reference.benchmarks.files.flatMap((file) =>
+      file.tests.flatMap((entry) => entry.benchmarks)
+    );
+    expect(document.querySelectorAll("#bench-body .card")).toHaveLength(scenarios.length);
+    expect(text("#bench-body .area header p")).toMatch(/^antejs is fastest in \d+ of \d+$/);
+    const card = document.querySelector("#bench-body .card")!;
+    const rates = [...card.querySelectorAll(".bars li")].map((row) =>
+      row.querySelector(".bar i")!.getAttribute("style")
+    );
+    expect(rates[0]).toBe("width: 100.0%");
+    expect(card.querySelectorAll("li.subject")).toHaveLength(1);
+    expect(card.querySelector(".ratio")?.textContent).toMatch(
+      /^\d+(\.\d)?× (faster|slower) than \w+$/
+    );
+  });
+
+  test("filtering moves matches to the front and grays out the rest, hiding nothing", () => {
+    const filter = document.getElementById("filter") as HTMLInputElement;
+    const cards = document.querySelectorAll("#bench-body .card").length;
+    const areas = [...document.querySelectorAll("#bench-body .area")];
+    const last = areas.at(-1)!;
+    const scenario = last.querySelector(".card:last-child h4")!.textContent!;
+
+    filter.value = scenario;
+    filter.dispatchEvent(new document.defaultView!.Event("input"));
+    expect(document.querySelectorAll("#bench-body .card")).toHaveLength(cards);
+    expect(document.querySelector("#bench-body .area")).toBe(last);
+    expect(last.querySelector(".card h4")?.textContent).toBe(scenario);
+    expect(last.querySelector(".card")?.classList.contains("dim")).toBe(false);
+    expect(areas[0]?.classList.contains("dim")).toBe(true);
+
+    filter.value = "";
+    filter.dispatchEvent(new document.defaultView!.Event("input"));
+    expect(document.querySelectorAll("#bench-body .dim")).toHaveLength(0);
+  });
+
+  test("shows the size section beside the tests, with a row per file", () => {
+    expect((document.getElementById("size") as HTMLElement).hidden).toBe(false);
+    expect(document.getElementById("top")?.classList.contains("split")).toBe(true);
+    expect(document.querySelectorAll("#size-body tbody tr")).toHaveLength(
+      reference.sizes.files.length
+    );
+    expect(text(".size-figs")).toMatch(/^5\.89 kB ?minified \+ brotli 14\.66 kB ?minified$/);
+  });
+
+  test("ends with the igan banner footer", () => {
+    expect(document.querySelector("footer img")?.getAttribute("src")).toBe("igan-banner.png");
+    expect(document.querySelector("footer a")?.getAttribute("href")).toBe(
+      "https://github.com/igan-project"
+    );
+  });
+});
+
+describe("escaping", () => {
+  const tests: TestsReport = {
+    schema: "vitest-report/tests",
+    version: 1,
+    date: "2026-01-01T00:00:00.000Z",
+    summary: { total: 2, passed: 1, failed: 1, skipped: 0 },
+    files: [
+      {
+        path: `tests/${XSS}.test.ts`,
+        project: "",
+        state: "failed",
+        errors: [],
+        tests: [
+          { name: XSS, suites: [XSS], state: "passed", errors: [] },
+          { name: "fails", suites: [], state: "failed", errors: [`Error: ${XSS}`] },
+        ],
+      },
+      { path: "tests/broken.test.ts", project: "", state: "failed", errors: [XSS], tests: [] },
+    ],
+    unhandledErrors: [XSS],
+  };
+  const benchmarks: BenchmarksReport = {
+    schema: "vitest-report/benchmarks",
+    version: 1,
+    date: "2026-01-01T00:00:00.000Z",
+    files: [
+      {
+        path: "bench/a.bench.ts",
+        project: "",
+        state: "failed",
+        errors: [],
+        tests: [
+          {
+            name: XSS,
+            suites: [XSS],
+            state: "passed",
+            errors: [],
+            benchmarks: [
+              {
+                name: `${XSS} > ${XSS}`,
+                tasks: [
+                  { name: XSS, hz: 100, rme: 1, mean: 10, p99: 20, samples: 10, rank: 1 },
+                  { name: "other", hz: 50, rme: 1, mean: 20, p99: 40, samples: 10, rank: 2 },
+                ],
+              },
+            ],
+          },
+          { name: "throws", suites: [XSS], state: "failed", errors: [XSS], benchmarks: [] },
+        ],
+      },
+    ],
+    unhandledErrors: [],
+  };
+  const sizes: SizesReport = {
+    schema: "vitest-report/sizes",
+    version: 1,
+    bundle: XSS,
+    total: 100,
+    brotli: 50,
+    files: [[XSS, [[XSS, 100]]]],
+  };
+  const { document } = page(
+    { meta: { ...reference.meta, branch: XSS, sha: `"><b>` }, tests, benchmarks, sizes },
+    {
+      title: XSS,
+      subject: XSS,
+      footer: XSS,
+      links: [{ label: XSS, href: "https://example.com/?q=<x>" }],
+      repository: "https://example.com",
+    }
+  );
+
+  test("never turns data into markup", () => {
+    expect(document.querySelectorAll("img[onerror]")).toHaveLength(0);
+    expect(document.querySelectorAll("b")).toHaveLength(
+      document.querySelectorAll(".size-figs b").length
+    );
+    expect(document.body.innerHTML).toContain("&lt;img src=x onerror=");
+  });
+
+  test("still lists the failures, the broken file and the broken benchmark", () => {
+    expect(document.querySelectorAll("#test-failures li")).toHaveLength(3);
+    expect(document.querySelectorAll("#failed-benchmarks li")).toHaveLength(1);
+    expect(document.querySelector("#verdict")?.textContent).toMatch(
+      /1 test failing out of 2, 1 error outside tests\. 1 test file failed to load\. Fastest in 1 of 1 benchmark\. 1 benchmark failed\. 0\.05 kB brotli\./
+    );
+    expect(document.title).toBe(`${XSS} reports`);
+  });
+
+  test("puts the title in the template escaped", () => {
+    const config = resolveOptions({ title: XSS }, "/nowhere", {}).page;
+    const html = renderTemplate(template, config);
+    expect(html).not.toContain(XSS);
+    expect(html).toContain("&#60;img src=x onerror=&#34;alert(1)&#34;&#62;");
+    expect(html).not.toMatch(/<\/script><img/);
+  });
+
+  test("puts replacement patterns ($', $`, $&, $1) in the template literally", () => {
+    const text = "a $' b $` c $& d $1 e $$ f";
+    const options = {
+      title: text,
+      footer: text,
+      descriptions: { tests: text, benchmarks: text, size: text },
+      links: [{ label: text, href: "https://example.com/" }],
+    };
+    const config = resolveOptions(options, "/nowhere", {}).page;
+    const html = renderTemplate(template, config);
+    const escaped = "a $&#39; b $` c $&#38; d $1 e $$ f";
+    expect(html).toContain(`<title>${escaped} reports</title>`);
+    expect(html).toContain(`<h1 id="title">${escaped}</h1>`);
+    expect(html).not.toContain("<!--vitest-report:");
+    const json = html.match(/<script type="application\/json" id="report-config">(.*?)<\/script>/);
+    expect(JSON.parse(json![1]!)).toEqual(config);
+
+    const doc = page({ meta: null, tests: null, benchmarks: null, sizes: null }, options).document;
+    expect(doc.title).toBe(`${text} reports`);
+    expect(doc.getElementById("title")?.textContent).toBe(text);
+    expect(doc.querySelector("footer p")?.textContent).toBe(text);
+    expect(doc.getElementById("tests-lede")?.textContent).toBe(text);
+    expect(doc.querySelector("#links a")?.textContent).toBe(text);
+  });
+});
+
+describe("partial reports", () => {
+  test("a benchmark-only report says the tests are missing and hides the size section", () => {
+    const { document } = page({
+      meta: null,
+      tests: null,
+      benchmarks: reference.benchmarks,
+      sizes: null,
+    });
+    expect(document.querySelector("#tests-body .empty")?.textContent).toMatch(
+      /No test results yet/
+    );
+    expect((document.getElementById("size") as HTMLElement).hidden).toBe(true);
+    expect(document.getElementById("top")?.classList.contains("split")).toBe(false);
+  });
+
+  test("without a subject, cards say which library leads", () => {
+    const { document } = page(
+      { meta: null, tests: null, benchmarks: reference.benchmarks, sizes: null },
+      { subject: false }
+    );
+    expect(document.querySelectorAll("li.subject")).toHaveLength(0);
+    expect(document.querySelector(".card .ratio")?.textContent).toMatch(
+      /^\w+ leads, [\d.]+× ahead of \w+$/
+    );
+    expect(document.querySelector("#verdict")?.textContent).toMatch(/^\d+ benchmarks\.$/);
+  });
+
+  test("an empty report says so", () => {
+    const { document } = page(
+      { meta: null, tests: null, benchmarks: null, sizes: null },
+      { logo: false }
+    );
+    expect(document.querySelector("#verdict")?.textContent).toBe(
+      "No results were published for this run."
+    );
+    expect(document.querySelector("footer img")).toBeNull();
+  });
+});
+
+const fileOf = (path: string, errors: string[], tests: TestsReport["files"][number]["tests"]) => ({
+  path,
+  project: "",
+  state: "failed" as const,
+  errors,
+  tests,
+});
+const passing = (name: string) => ({ name, suites: [], state: "passed" as const, errors: [] });
+const testsReport = (files: TestsReport["files"], unhandledErrors: string[]): TestsReport => ({
+  schema: "vitest-report/tests",
+  version: 1,
+  date: "2026-01-01T00:00:00.000Z",
+  summary: { total: 0, passed: 0, failed: 0, skipped: 0 },
+  files,
+  unhandledErrors,
+});
+const benchmarksReport = (
+  files: BenchmarksReport["files"],
+  unhandledErrors: string[]
+): BenchmarksReport => ({
+  schema: "vitest-report/benchmarks",
+  version: 1,
+  date: "2026-01-01T00:00:00.000Z",
+  files,
+  unhandledErrors,
+});
+const renderData = (data: Partial<Omit<ReportData, "config">>) =>
+  page({ meta: null, tests: null, benchmarks: null, sizes: null, ...data }).document;
+const textOf = (doc: Document, selector: string) =>
+  doc.querySelector(selector)?.textContent?.replace(/\s+/g, " ").trim();
+
+describe("errors outside tests and benchmarks", () => {
+  test("tests that all pass don't make the headline claim a clean run", () => {
+    const doc = renderData({
+      tests: testsReport(
+        [
+          fileOf(
+            "tests/hooks.test.ts",
+            ["Error: afterAll broke"],
+            [passing("one"), passing("two")]
+          ),
+          fileOf("tests/fine.test.ts", [], [passing("three")]),
+        ],
+        ["Error: An unhandled rejection"]
+      ),
+    });
+    expect(textOf(doc, "#verdict")).toBe("3 tests passing, 2 errors outside tests.");
+    expect(doc.querySelector("#verdict .pass")).toBeNull();
+    expect(doc.querySelector("#verdict a.fail")?.getAttribute("href")).toBe("#test-failures");
+    const failures = [...doc.querySelectorAll("#test-failures li")].map((item) =>
+      [...item.children].map((child) => child.textContent)
+    );
+    expect(failures).toEqual([
+      ["tests/hooks.test.ts", "outside any test", "Error: afterAll broke"],
+      ["Unhandled error", "Error: An unhandled rejection"],
+    ]);
+  });
+
+  test("a clean run still says passing, a single error is singular", () => {
+    const clean = renderData({ tests: testsReport([fileOf("a.test.ts", [], [passing("a")])], []) });
+    expect(textOf(clean, "#verdict")).toBe("1 test passing.");
+    expect(clean.querySelector("#verdict .pass")).not.toBeNull();
+
+    const one = renderData({
+      tests: testsReport([fileOf("a.test.ts", [], [passing("a")])], ["Error"]),
+    });
+    expect(textOf(one, "#verdict")).toBe("1 test passing, 1 error outside tests.");
+  });
+
+  test("benchmarks count failed benchmarks apart from other errors", () => {
+    const failing = {
+      name: "throws",
+      suites: ["Arrays"],
+      state: "failed" as const,
+      errors: ["Error: broke"],
+      benchmarks: [],
+    };
+    const both = renderData({
+      benchmarks: benchmarksReport(
+        [
+          { ...fileOf("bench/a.bench.ts", ["Error: afterAll broke"], []), tests: [failing] },
+          { ...fileOf("bench/broken.bench.ts", ["SyntaxError"], []), tests: [] },
+        ],
+        ["Error: An unhandled rejection"]
+      ),
+    });
+    expect(textOf(both, "#failed-benchmarks h3")).toBe(
+      "1 benchmark failed, 3 errors outside benchmarks"
+    );
+    expect(textOf(both, "#verdict")).toBe("1 benchmark failed, 3 errors outside benchmarks.");
+    expect(both.querySelectorAll("#failed-benchmarks li")).toHaveLength(4);
+
+    const failures = renderData({
+      benchmarks: benchmarksReport(
+        [{ ...fileOf("bench/a.bench.ts", [], []), tests: [failing, { ...failing, name: "also" }] }],
+        []
+      ),
+    });
+    expect(textOf(failures, "#failed-benchmarks h3")).toBe("2 benchmarks failed");
+    expect(textOf(failures, "#verdict")).toBe("2 benchmarks failed.");
+
+    const errors = renderData({
+      benchmarks: benchmarksReport([], ["Error: An unhandled rejection"]),
+    });
+    expect(textOf(errors, "#failed-benchmarks h3")).toBe("1 error outside benchmarks");
+    expect(textOf(errors, "#verdict")).toBe("1 error outside benchmarks.");
+  });
+});

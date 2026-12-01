@@ -1,0 +1,86 @@
+{
+  "name": "@igan/vitest-report",
+  "version": "0.1.0",
+  "description": "A Vitest reporter that publishes tests, benchmarks and bundle size as one static report page",
+  "keywords": [
+    "benchmark",
+    "bundle-size",
+    "github-pages",
+    "igan",
+    "report",
+    "reporter",
+    "treemap",
+    "vitest",
+    "vitest-reporter"
+  ],
+  "homepage": "https://github.com/igan-project/vitest-report#readme",
+  "bugs": "https://github.com/igan-project/vitest-report/issues",
+  "license": "MIT",
+  "author": "michaelhazan",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/igan-project/vitest-report.git"
+  },
+  "bin": {
+    "vitest-report": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./size": {
+      "types": "./dist/size.d.ts",
+      "import": "./dist/size.js"
+    },
+    "./schema": {
+      "types": "./dist/schema.d.ts"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "test": "pnpm build && vitest run",
+    "test:watch": "vitest watch",
+    "spell": "cspell .",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "knip": "knip",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check .",
+    "typescript": "tsc",
+    "check": "pnpm format:check && pnpm lint && pnpm spell && pnpm knip && pnpm typescript && pnpm test",
+    "changeset": "changeset",
+    "release": "pnpm build && changeset publish"
+  },
+  "devDependencies": {
+    "@changesets/cli": "3.0.3",
+    "@types/node": "25.9.9",
+    "cspell": "10.3.6",
+    "happy-dom": "21.0.4",
+    "knip": "6.41.0",
+    "oxfmt": "0.72.0",
+    "oxlint": "1.87.0",
+    "pkg-pr-new": "0.0.91",
+    "tsdown": "0.23.1",
+    "typescript": "7.0.2",
+    "vitest": "5.0.3"
+  },
+  "peerDependencies": {
+    "vitest": "^5.0.0"
+  },
+  "engines": {
+    "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
+  },
+  "packageManager": "pnpm@12.11.2+sha512.25a51652a196785af5f28bda6dfe8dc582ebefa4ac1d180221ce1390231c5fb76637822ea4b6e4633ce74acdcb0a77f725af11bad38177fdeddaee818a955cb9"
+}

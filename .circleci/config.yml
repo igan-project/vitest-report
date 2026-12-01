@@ -1,0 +1,116 @@
+version: 2.1
+
+orbs:
+  node: circleci/node@7.2.1
+
+executors:
+  # NOTE: Matches `.nvmrc`.
+  node:
+    docker:
+      - image: cimg/node:26.13
+
+commands:
+  pre:
+    description: "Checkout and install packages"
+    steps:
+      - checkout
+      - node/install-packages:
+          pkg-manager: pnpm
+
+jobs:
+  analyze:
+    executor: node
+    steps:
+      - pre
+      - run:
+          name: Formatting 🖌️ & Linting 🧹 & Spelling 📝 & Unused Code ✂️
+          command: |
+            pnpm format:check
+            pnpm lint
+            pnpm spell
+            pnpm knip
+
+  build:
+    executor: node
+    steps:
+      - pre
+      - run:
+          name: Typescript ⌨️ & Build 🏗️
+          command: |
+            pnpm typescript
+            pnpm build
+      - persist_to_workspace:
+          root: .
+          paths:
+            - dist
+
+  test:
+    executor: node
+    steps:
+      - pre
+      - attach_workspace:
+          at: .
+      - run:
+          name: Test 🧪
+          command: pnpm vitest run
+
+  pages:
+    executor: node
+    steps:
+      - pre
+      - attach_workspace:
+          at: .
+      # NOTE: The package reports on itself, the published page doubles as the README's live demo.
+      - run:
+          name: Test Report 🧾
+          # NOTE: `|| true` so failing tests are still published, the `test` job gates the build.
+          command: REPORT=1 pnpm vitest run || true
+      - run:
+          name: Size Map 📦
+          command: |
+            pnpm tsdown --sourcemap -d .size
+            node dist/cli.js size .size/index.js --out site
+      # NOTE: Uses the project's write-access deploy key (Project Settings → SSH Keys).
+      - add_ssh_keys
+      - run:
+          name: Deploy GitHub Pages 🚀
+          command: |
+            touch site/.nojekyll
+            # NOTE: Build on top of the existing branch so the push is a fast-forward, never a force.
+            # `ls-remote --exit-code` exits 2 only when the branch is missing, anything else is a real failure.
+            status=0
+            git ls-remote --exit-code --heads "${CIRCLE_REPOSITORY_URL}" gh-pages > /dev/null || status=$?
+            if [ "${status}" -eq 0 ]; then
+              git clone -q --depth 1 --branch gh-pages "${CIRCLE_REPOSITORY_URL}" gh-pages
+            elif [ "${status}" -eq 2 ]; then
+              git init -q -b gh-pages gh-pages
+            else
+              exit "${status}"
+            fi
+            find gh-pages -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+            cp -R site/. gh-pages/
+            cd gh-pages
+            git config user.name "CircleCI"
+            git config user.email "circleci@users.noreply.github.com"
+            git add -A
+            if git diff --cached --quiet; then
+              echo "Report unchanged, nothing to deploy."
+              exit 0
+            fi
+            git commit -qm "chore: report for ${CIRCLE_SHA1} [skip ci]"
+            git push -q "${CIRCLE_REPOSITORY_URL}" gh-pages
+
+workflows:
+  ci:
+    jobs:
+      - analyze
+      - build
+      - test:
+          requires:
+            - build
+      - pages:
+          requires:
+            - test
+          filters:
+            branches:
+              only: main

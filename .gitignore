@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+*.log
+*.tgz
+.DS_Store
+.turbo/
+.vitest/
+vitest-report/
+tests/fixtures/project/vitest-report/
+
+# Self-report (CI pages job)
+site/
+.size/

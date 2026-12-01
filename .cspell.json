@@ -1,0 +1,22 @@
+{
+  "$schema": "https://raw.githubusercontent.com/streetsidesoftware/cspell/main/cspell.schema.json",
+  "version": "0.2",
+  "dictionaryDefinitions": [
+    {
+      "name": "words",
+      "path": "./.words.txt",
+      "addWords": true
+    }
+  ],
+  "dictionaries": ["words"],
+  "ignorePaths": [
+    "pnpm-lock.yaml",
+    "package.json",
+    ".words.txt",
+    "node_modules",
+    "dist",
+    "tests/fixtures/bundle",
+    "tests/fixtures/reference",
+    "vitest-report"
+  ]
+}

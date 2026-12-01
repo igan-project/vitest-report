@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "trailingComma": "es5",
+  "jsdoc": {
+    "capitalizeDescriptions": true,
+    "descriptionWithDot": true,
+    "preferCodeFences": true,
+    "bracketSpacing": true,
+    "commentLineStrategy": "multiline"
+  },
+  "ignorePatterns": ["tests/fixtures/bundle/**", "tests/fixtures/reference/**"]
+}

@@ -1,0 +1,23 @@
+import { defineConfig } from "tsdown";
+
+export default defineConfig([
+  {
+    entry: ["src/index.ts", "src/size.ts", "src/cli.ts", "src/schema.ts"],
+    platform: "node",
+    fixedExtension: false,
+    deps: {
+      neverBundle: true,
+    },
+    copy: [
+      { from: "src/page/index.html", to: "dist/page" },
+      { from: "src/page/igan-banner.png", to: "dist/page" },
+    ],
+  },
+  {
+    // NOTE: The page's script, served next to index.html. Not minified, so it reads like the source.
+    entry: { "page/report": "src/page/report.ts" },
+    platform: "browser",
+    dts: false,
+    clean: false,
+  },
+]);

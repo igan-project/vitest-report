@@ -1,0 +1,27 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "env": {
+    "builtin": true,
+    "es2022": true,
+    "node": true
+  },
+  "plugins": ["typescript", "unicorn", "oxc", "jsdoc", "eslint", "vitest"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "error",
+    "perf": "error"
+  },
+  "ignorePatterns": ["tests/fixtures/**"],
+  "overrides": [
+    {
+      "files": ["src/**"],
+      "rules": {
+        "typescript/consistent-type-imports": "error"
+      }
+    },
+    {
+      "files": ["src/page/**"],
+      "env": { "browser": true, "node": false }
+    }
+  ]
+}

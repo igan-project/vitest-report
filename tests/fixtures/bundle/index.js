@@ -1,0 +1,2 @@
+function e(e){return`Grüß dich, `+e+` 👋`}var t=class{count=0;increment(e=1){return this.count+=e,this.count}reset(){this.count=0}};const n={day:864e5,hour:36e5,minute:6e4,second:1e3},r=[`janvier`,`février`,`mars`,`avril`,`mai`,`juin`];function i(t){return e(t).toUpperCase()+`!`}export{t as Counter,e as greet,r as months,i as shout,n as units};
+//# sourceMappingURL=index.js.map
