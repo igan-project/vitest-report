@@ -35,6 +35,17 @@ const reference = {
   sizes: read<SizesReport>("reference/sizes.json"),
 };
 
+/**
+ * A benchmark of `antejs` against `other`, fastest first like the reporter writes it.
+ */
+const versus = (name: string, own: number, other: number) => ({
+  name: `Scenario > ${name}`,
+  tasks: [
+    { name: "antejs", hz: own, rme: 1, mean: 1, p99: 1, samples: 10, rank: 1 },
+    { name: "other", hz: other, rme: 1, mean: 1, p99: 1, samples: 10, rank: 2 },
+  ].toSorted((a, b) => b.hz - a.hz),
+});
+
 describe("the report page", () => {
   const { document } = page(reference, {
     title: "antejs",
@@ -275,6 +286,49 @@ describe("partial reports", () => {
       /^\w+ leads, [\d.]+× ahead of \w+$/
     );
     expect(document.querySelector("#verdict")?.textContent).toMatch(/^\d+ benchmarks\.$/);
+  });
+
+  test("a gap that rounds to 1.0× is neutral, not a loss", () => {
+    const benchmarks: BenchmarksReport = {
+      schema: "vitest-report/benchmarks",
+      version: 1,
+      date: "2026-01-01T00:00:00.000Z",
+      files: [
+        {
+          path: "bench/a.bench.ts",
+          project: "",
+          state: "passed",
+          errors: [],
+          tests: (
+            [
+              ["slightly slower", 98, 100],
+              ["slightly faster", 104, 100],
+              ["faster", 150, 100],
+              ["slower", 50, 100],
+            ] as const
+          ).map(([name, own, other]) => ({
+            name,
+            suites: ["Scenario"],
+            state: "passed" as const,
+            errors: [],
+            benchmarks: [versus(name, own, other)],
+          })),
+        },
+      ],
+      unhandledErrors: [],
+    };
+    const { document } = page({ meta: null, tests: null, benchmarks, sizes: null });
+    const ratios = [...document.querySelectorAll(".card .ratio")].map((ratio) => [
+      ratio.className,
+      ratio.textContent,
+    ]);
+
+    expect(ratios).toEqual([
+      ["ratio even", "About as fast as other"],
+      ["ratio even", "About as fast as other"],
+      ["ratio ahead", "1.5× faster than other"],
+      ["ratio behind", "2.0× slower than other"],
+    ]);
   });
 
   test("an empty report says so", () => {
