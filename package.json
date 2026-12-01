@@ -22,7 +22,7 @@
     "url": "git+https://github.com/igan-project/vitest-report.git"
   },
   "bin": {
-    "vitest-report": "./dist/cli.js"
+    "vitest-report": "dist/cli.js"
   },
   "files": [
     "dist",
