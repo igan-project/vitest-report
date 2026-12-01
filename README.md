@@ -28,40 +28,28 @@ import { vitestReport } from "@igan/vitest-report";
 
 export default defineConfig({
   test: {
-    reporters: ["default", vitestReport({ outDir: "site", subject: "my-lib" })],
-    benchmark: {
-      include: ["benchmarks/**/*.bench.ts"],
-    },
+    reporters: ["default", vitestReport()],
   },
 });
 ```
 
 ```sh
-vitest run      # writes site/tests.json and the page
-vitest bench    # writes site/benchmarks.json and refreshes the page
-npx vitest-report serve site --open
+vitest run && vitest bench
+npx vitest-report open
 ```
 
-Each run writes only its own data file, so a test run and a benchmark run into the same folder build one page. Every run also writes (or refreshes) `index.html`, `report.js`, the logo and `meta.json`, after the data files.
-
-In watch mode the report covers every file the session has run: a rerun replaces the results of the files it reran, keeps the others, and drops files that were deleted. Unhandled errors are the latest run's.
-
-The reporter never fails the run itself. A `sizes` file that doesn't exist is a warning (the `sizes.json` already in `outDir` is kept, otherwise the page has no size section), and any other error writing the report is logged through Vitest's logger.
-
-The benchmarks compare `bench()` names. Name them after the libraries, and set `subject` to yours:
+Both runs write into `vitest-report/`, and together they build one page. In benchmarks, name each `bench()` after its library; the one matching your package name is highlighted (see `subject`):
 
 ```ts
-import { describe, test } from "vitest";
-
-describe("Parsing", () => {
-  test("ISO 8601", async ({ bench }) => {
-    await bench.compare(
-      bench("my-lib", () => mine.parse(iso)),
-      bench("other-lib", () => other.parse(iso))
-    );
-  });
+test("parse", async ({ bench }) => {
+  await bench.compare(
+    bench("my-lib", () => mine.parse(iso)),
+    bench("other-lib", () => other.parse(iso))
+  );
 });
 ```
+
+The reporter never fails the run: a missing `sizes` file is a warning, and other write errors are logged. In watch mode the report keeps every file the session has run.
 
 ### How a run is classified
 
@@ -116,7 +104,7 @@ const sizes = await analyzeFile("dist/index.js", { fold: ["tokens"] });
 
 ## CI
 
-### GitHub Actions (GitHub Pages)
+Publish the report to GitHub Pages (set **Settings → Pages → Source** to **GitHub Actions**):
 
 ```yaml
 # .github/workflows/report.yml
@@ -125,18 +113,12 @@ on:
   push:
     branches: [main]
 permissions:
-  contents: read
   pages: write
   id-token: write
-concurrency:
-  group: pages
-  cancel-in-progress: true
 jobs:
   report:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    environment: github-pages
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -144,67 +126,16 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      # NOTE: `|| true` so failures are published too, a separate job gates on the tests.
-      - run: pnpm vitest run || true
+      - run: pnpm install
+      - run: pnpm vitest run || true # publish failures too
       - run: pnpm vitest bench || true
-      - run: pnpm tsdown --sourcemap -d .size && pnpm vitest-report size .size/index.js --out site
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
-      - id: deployment
-        uses: actions/deploy-pages@v4
+          path: vitest-report
+      - uses: actions/deploy-pages@v4
 ```
 
-Set **Settings → Pages → Source** to **GitHub Actions**. The reporter reads the commit and branch from `GITHUB_SHA` and `GITHUB_HEAD_REF`/`GITHUB_REF_NAME`, and the repository from `GITHUB_REPOSITORY` when package.json has none.
-
-### CircleCI (push to a gh-pages branch)
-
-```yaml
-pages:
-  executor: node
-  steps:
-    - checkout
-    - node/install-packages:
-        pkg-manager: pnpm
-    - run:
-        name: Test Report 🧾
-        command: pnpm vitest run || true
-    - run:
-        name: Benchmark Report ⏱️
-        command: pnpm vitest bench || true
-    - run:
-        name: Size Map 📦
-        command: |
-          pnpm tsdown --sourcemap -d .size
-          pnpm vitest-report size .size/index.js --out site
-    # NOTE: Needs a deploy key with write access (Project Settings → SSH Keys).
-    - add_ssh_keys
-    - run:
-        name: Deploy GitHub Pages 🚀
-        command: |
-          touch site/.nojekyll
-          status=0
-          git ls-remote --exit-code --heads "${CIRCLE_REPOSITORY_URL}" gh-pages > /dev/null || status=$?
-          if [ "${status}" -eq 0 ]; then
-            git clone -q --depth 1 --branch gh-pages "${CIRCLE_REPOSITORY_URL}" gh-pages
-          elif [ "${status}" -eq 2 ]; then
-            git init -q -b gh-pages gh-pages
-          else
-            exit "${status}"
-          fi
-          find gh-pages -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          cp -R site/. gh-pages/
-          cd gh-pages
-          git config user.name "CircleCI"
-          git config user.email "circleci@users.noreply.github.com"
-          git add -A
-          git diff --cached --quiet && exit 0
-          git commit -qm "chore: reports for ${CIRCLE_SHA1} [skip ci]"
-          git push -q "${CIRCLE_REPOSITORY_URL}" gh-pages
-```
-
-The commit and branch come from `CIRCLE_SHA1` and `CIRCLE_BRANCH`. GitLab, Buildkite, Travis, Bitbucket, Drone and Vercel variables are read too, with `git` as the fallback.
+The commit and branch come from the CI's environment variables (GitHub Actions, CircleCI, GitLab and others), with `git` as the fallback.
 
 ## Data
 
