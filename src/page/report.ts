@@ -445,6 +445,10 @@ export const render = (
           lists.get(key)!.push(benchmark);
         }
       const matched = new Map<number, BenchmarkProfile>();
+      // NOTE: A profile's link is its benchmark's name and the library, `~2` on for a name that
+      // repeats, so it survives new runs and reads in a URL.
+      const ids = new Map<string, number>();
+      const idOf = new Map<number, string>();
       scenarios.forEach((scenario, index) => {
         const profile = lists.get(scenario.key)?.shift();
         if (!profile) return;
@@ -454,6 +458,10 @@ export const render = (
         const article = doc.querySelector(`.card[data-scenario="${index}"]`);
         if (!profiled.size || !article) return;
         matched.set(index, profile);
+        let id = profile.name;
+        for (let n = 2; ids.has(id); n++) id = `${profile.name}~${n}`;
+        ids.set(id, index);
+        idOf.set(index, id);
         article.querySelector(".bars")?.classList.add("profiled");
         for (const row of article.querySelectorAll<HTMLElement>(".bars li")) {
           const task = row.dataset["task"] ?? "";
@@ -461,16 +469,19 @@ export const render = (
             row.append(doc.createElement("span"));
             continue;
           }
-          const button = doc.createElement("button");
-          button.type = "button";
-          button.className = "flame-open";
-          button.title = "Profile";
-          button.setAttribute(
+          // NOTE: The whole row opens the flame graph, the label says so without hovering.
+          row.classList.add("flame-row");
+          row.setAttribute("role", "button");
+          row.tabIndex = 0;
+          row.setAttribute(
             "aria-label",
-            `CPU and memory profile of ${task} in ${scenario.title}`
+            `${task}, ${row.querySelector(".ops")?.firstChild?.textContent ?? ""} operations per second. Open its CPU and memory flame graph for ${scenario.title}`
           );
-          button.innerHTML = FLAME_ICON;
-          row.append(button);
+          const label = doc.createElement("span");
+          label.className = "flame-open";
+          label.setAttribute("aria-hidden", "true");
+          label.innerHTML = `${FLAME_ICON}<span>Profile</span>`;
+          row.append(label);
         }
       });
       if (!matched.size) return;
@@ -482,20 +493,71 @@ export const render = (
         ? [...nav.querySelectorAll("a")].find((item) => item.textContent === "Source")
         : undefined;
       nav.insertBefore(link, source ?? null);
+      const jump = doc.createElement("a");
+      jump.href = "#benchmarks";
+      jump.textContent = "Flame graphs";
+      nav.insertBefore(jump, nav.firstChild);
+      $("bench-lede").textContent =
+        `${config.descriptions.benchmarks} Click a library for its CPU and memory flame graph.`;
 
-      const show = profileViewer(doc, report, subject);
-      $("bench-body").addEventListener("click", (event) => {
-        const button = (event.target as HTMLElement).closest<HTMLElement>(".flame-open");
-        const index = Number(button?.closest<HTMLElement>(".card")?.dataset["scenario"]);
-        const profile = matched.get(index);
-        if (button && profile)
-          show(
-            scenarios[index]!.title,
-            profile,
-            button.closest<HTMLElement>("li")?.dataset["task"] ?? "",
-            button
-          );
+      const setHash = (hash: string) => {
+        if (!win) return;
+        const url = `${win.location.pathname}${win.location.search}${hash}`;
+        win.history.replaceState(null, "", url);
+      };
+      let current: number | undefined;
+      const show = profileViewer(doc, report, subject, (task) => {
+        const id = current === undefined ? undefined : idOf.get(current);
+        setHash(
+          task === null || id === undefined
+            ? ""
+            : `#profile=${encodeURIComponent(id)}/${encodeURIComponent(task)}`
+        );
       });
+      const open = (index: number, task: string, from: HTMLElement | null) => {
+        const profile = matched.get(index);
+        if (!profile) return false;
+        current = index;
+        show(scenarios[index]!.title, profile, task, from);
+        return true;
+      };
+      const openRow = (row: HTMLElement) =>
+        open(
+          Number(row.closest<HTMLElement>(".card")?.dataset["scenario"]),
+          row.dataset["task"] ?? "",
+          row
+        );
+      $("bench-body").addEventListener("click", (event) => {
+        const row = (event.target as HTMLElement).closest<HTMLElement>(".flame-row");
+        if (row) openRow(row);
+      });
+      $("bench-body").addEventListener("keydown", (event) => {
+        const target = event.target as HTMLElement;
+        if (!target.classList?.contains("flame-row")) return;
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        openRow(target);
+      });
+
+      // NOTE: `#profile=<benchmark>/<library>` opens that flame graph, e.g. from a shared link.
+      const fromHash = () => {
+        const match = win?.location.hash.match(/^#profile=([^/]*)\/(.*)$/);
+        if (!match) return;
+        try {
+          const index = ids.get(decodeURIComponent(match[1]!));
+          const task = decodeURIComponent(match[2]!);
+          if (index === undefined) return;
+          const row = doc.querySelector<HTMLElement>(
+            `.card[data-scenario="${index}"] .flame-row[data-task="${CSS_ESCAPE(task)}"]`
+          );
+          row?.scrollIntoView?.({ block: "center" });
+          open(index, task, row);
+        } catch {
+          // NOTE: A malformed link opens nothing.
+        }
+      };
+      fromHash();
+      win?.addEventListener("hashchange", fromHash);
     };
   }
 
@@ -612,7 +674,12 @@ export const render = (
   return { attachProfiles: (report) => attachProfiles?.(report) };
 };
 
-const FLAME_ICON = `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1" y="2" width="14" height="3" rx="1"/><rect x="1" y="6.5" width="9" height="3" rx="1"/><rect x="11" y="6.5" width="4" height="3" rx="1"/><rect x="2.5" y="11" width="5" height="3" rx="1"/></svg>`;
+const FLAME_ICON = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8.6.5c.4 2.6 3.9 4.3 3.9 8.6a4.5 4.5 0 0 1-9 0c0-2 1-3.4 2.1-4.4.1 1.5.8 2.6 1.9 3.1C7 5.6 7.6 2.6 8.6.5Z"/></svg>`;
+
+/**
+ * Escapes a value for a double-quoted CSS attribute selector.
+ */
+const CSS_ESCAPE = (value: string): string => value.replace(/["\\]/g, "\\$&");
 
 const GROUP_NAMES: Record<FrameGroup, string> = {
   own: "your code",
@@ -710,7 +777,12 @@ export const flameTree = (
  * Sets up the profile dialog: an icicle graph of one benchmark function, CPU or memory, with the
  * other profiled functions of the benchmark a click away. Returns the function that opens it.
  */
-const profileViewer = (doc: Document, profiles: ProfilesReport, subject: string | null) => {
+const profileViewer = (
+  doc: Document,
+  profiles: ProfilesReport,
+  subject: string | null,
+  onChange: (task: string | null) => void = () => {}
+) => {
   const $ = (id: string) => doc.getElementById(id) as HTMLElement;
   const dialog = $("flame") as HTMLDialogElement;
   const graph = $("flame-graph");
@@ -833,6 +905,7 @@ const profileViewer = (doc: Document, profiles: ProfilesReport, subject: string 
     const task = (event.target as HTMLElement).closest<HTMLElement>("button")?.dataset["task"];
     if (task !== undefined && state) {
       state.task = task;
+      onChange(task);
       state.focus = null;
       state.root = null;
       $("flame-tip").textContent = HINT;
@@ -849,22 +922,31 @@ const profileViewer = (doc: Document, profiles: ProfilesReport, subject: string 
       draw();
     }
   });
-  $("flame-close").addEventListener("click", () => dialog.close?.());
+  const close = () => {
+    if (typeof dialog.close === "function" && dialog.open) dialog.close();
+    else {
+      dialog.removeAttribute("open");
+      dialog.dispatchEvent(new (doc.defaultView?.Event ?? Event)("close"));
+    }
+  };
+  $("flame-close").addEventListener("click", close);
   dialog.addEventListener("close", () => {
     hover.hidden = true;
+    onChange(null);
     returnTo?.focus();
   });
   // NOTE: A click on the backdrop (the dialog itself, outside its content) closes it.
   dialog.addEventListener("click", (event) => {
-    if (event.target === dialog) dialog.close?.();
+    if (event.target === dialog) close();
   });
   const win = doc.defaultView;
   if (win && "ResizeObserver" in win) new win.ResizeObserver(() => draw()).observe(graph);
 
-  return (title: string, profile: BenchmarkProfile, task: string, from: HTMLElement) => {
+  return (title: string, profile: BenchmarkProfile, task: string, from: HTMLElement | null) => {
     const kind = state?.kind ?? "cpu";
     state = { title, profile, task, kind, focus: null, root: null };
     returnTo = from;
+    onChange(task);
     $("flame-tip").textContent = HINT;
     if (typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
     else dialog.setAttribute("open", "");

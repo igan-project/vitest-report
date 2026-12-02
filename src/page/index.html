@@ -539,27 +539,33 @@
 
       /* Profiles: an icicle graph per benchmark function, in a dialog opened from its row */
       .bars.profiled li {
-        grid-template-columns: minmax(56px, 30%) 1fr auto 28px;
+        grid-template-columns: minmax(56px, 30%) 1fr auto auto;
+      }
+      .bars li.flame-row {
+        cursor: pointer;
+      }
+      .bars li.flame-row:hover {
+        background: color-mix(in srgb, var(--accent) 12%, transparent);
+      }
+      .bars li.flame-row:focus-visible {
+        outline: 2px solid var(--highlight);
+        outline-offset: -2px;
       }
       .flame-open {
-        display: grid;
-        place-items: center;
-        width: 28px;
-        height: 24px;
-        margin: -2px 0;
-        padding: 0;
-        border: 1px solid transparent;
-        border-radius: 6px;
-        background: none;
-        color: var(--soft);
-        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        color: var(--highlight);
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
       }
       .flame-open svg {
         fill: currentColor;
       }
-      .flame-open:hover {
-        border-color: var(--rule);
-        color: var(--highlight);
+      .bars li.flame-row:hover .flame-open span {
+        text-decoration: underline;
+        text-underline-offset: 2px;
       }
       button:focus-visible {
         outline: 2px solid var(--highlight);
@@ -740,6 +746,9 @@
       }
 
       @media (max-width: 640px) {
+        .flame-open span {
+          display: none;
+        }
         .flame-dialog {
           padding: 16px 14px 14px;
         }
