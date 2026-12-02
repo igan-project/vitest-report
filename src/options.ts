@@ -56,8 +56,8 @@ export interface VitestReportOptions {
    */
   title?: string;
   /**
-   * The `bench()` name to compare against the others, e.g. `"antejs"` when benchmarks are written
-   * as `bench("antejs", …)`, `bench("dayjs", …)`. Its rows are highlighted and every scenario says
+   * The `bench()` name to compare against the others, e.g. `"yugajs"` when benchmarks are written
+   * as `bench("yugajs", …)`, `bench("dayjs", …)`. Its rows are highlighted and every scenario says
    * how much faster or slower it is than the fastest other one. `false` compares nothing.
    *
    * @default The `name` in the root package.json.
