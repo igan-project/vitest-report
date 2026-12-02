@@ -29,11 +29,13 @@ const describeFrame = (call: CallFrame): FrameInfo => ({
   label: call.functionName,
   group: !call.url
     ? "node"
-    : /node_modules\/(vitest|@igan)/.test(call.url)
-      ? "runner"
-      : call.url.includes("node_modules")
-        ? "dependency"
-        : "own",
+    : call.url.includes("/bench/")
+      ? "harness"
+      : /node_modules\/(vitest|@igan)/.test(call.url)
+        ? "runner"
+        : call.url.includes("node_modules")
+          ? "dependency"
+          : "own",
 });
 
 /**
@@ -182,6 +184,86 @@ describe("foldSamples", () => {
     ]);
     // NOTE: Pruning moves weight, it never loses any.
     expect(folded.stacks.reduce((sum, [, weight]) => sum + weight, 0)).toBe(1000);
+  });
+
+  test("strips the benchmark's own frames, so stacks start at the measured code", () => {
+    const bench = frame("(anonymous)", "file:///repo/bench/a.bench.ts");
+    const helper = frame("compile", "file:///repo/bench/libraries.ts");
+    const folded = foldSamples(
+      [
+        { stack: run(bench, frame("format"), frame("pad")), weight: 60 },
+        // NOTE: The same library stack through a helper merges with the one above.
+        { stack: run(bench, helper, frame("format"), frame("pad")), weight: 40 },
+        { stack: run(bench, frame("format")), weight: 30 },
+        { stack: run(bench, frame("format", "file:///repo/node_modules/dayjs/a.js")), weight: 20 },
+      ],
+      describeFrame
+    );
+    expect(folded.frames).toEqual([
+      ["format", "own"],
+      ["pad", "own"],
+      ["format", "dependency"],
+    ]);
+    expect(folded.stacks).toEqual([
+      ["0", 30],
+      ["0;1", 100],
+      ["2", 20],
+    ]);
+  });
+
+  test("the benchmark's own time becomes one (benchmark overhead) frame at the top", () => {
+    const bench = frame("(anonymous)", "file:///repo/bench/a.bench.ts");
+    const folded = foldSamples(
+      [
+        { stack: run(bench), weight: 25 },
+        { stack: run(bench, frame("(anonymous)", "file:///repo/bench/libraries.ts")), weight: 5 },
+        { stack: run(bench, frame("format")), weight: 70 },
+      ],
+      describeFrame
+    );
+    expect(folded.frames).toEqual([
+      ["(benchmark overhead)", "runner"],
+      ["format", "own"],
+    ]);
+    // NOTE: The shares still add up to the whole.
+    expect(folded.stacks).toEqual([
+      ["0", 30],
+      ["1", 70],
+    ]);
+  });
+
+  test("allocations made by the benchmark itself go to builtins or the overhead frame", () => {
+    const bench = frame("(anonymous)", "file:///repo/bench/a.bench.ts");
+    const folded = foldSamples(
+      heapSamples({
+        head: {
+          callFrame: ROOT,
+          selfSize: 0,
+          children: [
+            {
+              callFrame: RUNNER,
+              selfSize: 0,
+              children: [
+                {
+                  callFrame: bench,
+                  selfSize: 32,
+                  children: [{ callFrame: frame("slice", ""), selfSize: 800, children: [] }],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+      describeFrame
+    );
+    expect(folded.frames).toEqual([
+      ["(benchmark overhead)", "runner"],
+      ["slice", "node"],
+    ]);
+    expect(folded.stacks).toEqual([
+      ["0", 32],
+      ["1", 800],
+    ]);
   });
 
   test("an empty profile folds to nothing", () => {

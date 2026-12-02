@@ -74,7 +74,9 @@ vitest bench --run                          # measures: benchmarks.json
 VITEST_REPORT_PROFILE=1 vitest bench --run  # profiles: profiles.json, benchmarks.json stays
 ```
 
-For every `bench()` function, the profiler finds how many calls fill the profiling time (100 ms by default), then profiles that many calls with V8's CPU profiler and as many again (half) with its sampling heap profiler, through `node:inspector`. Each profile is folded into stacks, cut below the runner (every stack starts at the benchmark function), labeled `file:function` and grouped into your code, other packages, Vitest and tinybench, and Node.js and V8; frames under 0.5% fold into their parent. The page shows the time or the bytes per call.
+For every `bench()` function, the profiler finds how many calls fill the profiling time (100 ms by default), then profiles that many calls with V8's CPU profiler and as many again (half) with its sampling heap profiler, through `node:inspector`. Each profile is folded into stacks cut below the runner, labeled `file:function` and grouped into your code, other packages, and Node.js and V8; frames under 0.5% fold into their parent. The page shows the time or the bytes per call.
+
+- **Graphs start at the measured library.** The benchmark's own frames are stripped: the bench file Vitest is running and every file in its folder or below (other bench files, helpers like a shared `libraries.ts`), unless that folder is the project root. Stacks that become the same merge. The bench function's own time and bytes (its closure, the call) show as one `(benchmark overhead)` frame at the top, so the shares still add up to 100%. If your bench files sit next to the library's source, set `harness: true` to keep those frames.
 
 - **Inlining is off while profiling** (`--no-turbo-inlining --no-maglev-inlining`): V8 doesn't show inlined functions in profiles, and small functions almost always are, so a benchmark would show as one frame. Every call is a frame of its own instead, which adds call overhead to the profile but not to `benchmarks.json`. `inlining: true` profiles the optimized code as is.
 - **Names come from source maps.** Vitest's module graph has the maps of the modules it transforms; files that load natively use their `sourceMappingURL` comment or `<file>.map`. A minified bundle without a map shows its minified names (class methods keep theirs), so build the bundle with source maps for the profiling pass, e.g. `tsdown --sourcemap`.
@@ -89,6 +91,7 @@ For every `bench()` function, the profiler finds how many calls fill the profili
 | `time`      | `VITEST_REPORT_PROFILE_TIME`       | `100`   | The CPU profiling time per function in milliseconds, allocations get half. |
 | `threshold` | `VITEST_REPORT_PROFILE_THRESHOLD`  | `0.005` | Frames below this share of a profile fold into their parent.               |
 | `inlining`  | `VITEST_REPORT_PROFILE_INLINING=1` | `false` | Let V8 inline functions while profiling.                                   |
+| `harness`   | `VITEST_REPORT_PROFILE_HARNESS=1`  | `false` | Keep the benchmark's own frames (the bench file's folder).                 |
 
 `benchmarkProfiler()` returns the provider's path when profiling is on and `undefined` otherwise. Its options go to the profiler through the environment variables. A profiling run never writes `benchmarks.json`; its benchmarks still fail when they throw, and a function that throws while profiled just has no profile.
 
@@ -264,7 +267,7 @@ interface ProfilesReport {
       name: string; // as in benchmarks.json, which it's matched to by file, project and name
       tasks: {
         name: string; // the bench() name
-        // Folded stacks: ";"-separated indexes into frames, root (the function) first, with the
+        // Folded stacks: ";"-separated indexes into frames, outermost measured frame first, with the
         // frame's own weight: microseconds of CPU time or bytes allocated, over `calls` calls.
         cpu?: { calls: number; stacks: [stack: string, weight: number][] };
         memory?: { calls: number; stacks: [stack: string, weight: number][] };

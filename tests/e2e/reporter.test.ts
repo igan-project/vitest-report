@@ -210,18 +210,21 @@ describe("a test run, then a benchmark run, into one folder", () => {
     ]);
     const copy = file!.benchmarks[1]!.tasks.find((task) => task.name === "fixture-lib")!;
     expect(copy.cpu?.calls).toBeGreaterThan(0);
-    // NOTE: Every stack starts at the benchmark function in the bench file, the runner is cut.
-    const labels = (flame = copy.cpu!) =>
+    // NOTE: The bench functions are all inline, so with the bench file's frames stripped their time
+    // is benchmark overhead, the collector or `(program)`; never the runner's or the bench file's.
+    const roots = (flame: NonNullable<typeof copy.cpu>) =>
       flame.stacks.map(([stack]) => profiles.frames[Number(stack.split(";")[0])]![0]);
-    expect(labels().filter((label) => !label.startsWith("("))).not.toHaveLength(0);
-    for (const label of labels())
-      expect(label).toMatch(
-        /^bench\/compare\.bench\.ts:\d+$|^\((garbage collector|program|other)\)$/
-      );
-    // NOTE: `values.slice()` copies 100 numbers, at least 400 bytes per call.
+    for (const label of roots(copy.cpu!))
+      expect(label).toMatch(/^\((benchmark overhead|garbage collector|program|other)\)$/);
+    expect(profiles.frames.some(([label]) => label.includes("bench/"))).toBe(false);
+    // NOTE: `values.slice()` copies 100 numbers: at least 400 bytes per call. V8 books a builtin's
+    // allocations to its caller, the stripped bench function, so they're benchmark overhead.
+    expect(roots(copy.memory!)).toEqual(["(benchmark overhead)"]);
     const allocated = copy.memory!.stacks.reduce((sum, [, weight]) => sum + weight, 0);
     expect(allocated / copy.memory!.calls).toBeGreaterThan(400);
-    expect(profiles.frames.some(([, group]) => group === "runner")).toBe(false);
+    expect(profiles.frames.filter(([, group]) => group === "runner")).toEqual([
+      ["(benchmark overhead)", "runner"],
+    ]);
 
     const meta = read<Meta>("meta.json");
     expect(Object.keys(meta.runs).toSorted()).toEqual(["benchmarks", "profiles", "tests"]);

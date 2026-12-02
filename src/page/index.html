@@ -538,8 +538,12 @@
       }
 
       /* Profiles: an icicle graph per benchmark function, in a dialog opened from its row */
+      /* NOTE: Rows with a "Profile" label need wider cards, or the bar has no room left. */
+      #bench-body.profiled .cards {
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
+      }
       .bars.profiled li {
-        grid-template-columns: minmax(56px, 30%) 1fr auto auto;
+        grid-template-columns: minmax(56px, 26%) minmax(48px, 1fr) auto auto;
       }
       .bars li.flame-row {
         cursor: pointer;
@@ -838,7 +842,7 @@
         <li><i class="fr own h0"></i>Your code</li>
         <li><i class="fr dependency h0"></i>Other packages</li>
         <li><i class="fr node"></i>Node.js and V8</li>
-        <li><i class="fr runner"></i>Vitest and tinybench</li>
+        <li><i class="fr runner"></i>Benchmark overhead</li>
       </ul>
       <div class="flame-hover" id="flame-hover" hidden></div>
     </dialog>

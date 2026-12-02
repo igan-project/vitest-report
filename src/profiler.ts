@@ -17,7 +17,7 @@ import type { BenchmarkGroup, BenchmarkProvider, BenchResult } from "vitest";
 import { cpuSamples, foldSamples, heapSamples, type CpuProfile, type HeapProfile } from "./fold.js";
 import type { BenchmarkMeta, TestProfiles } from "./profile-meta.js";
 import type { ProfileSettings } from "./schema.js";
-import { createSymbolizer } from "./symbols.js";
+import { createSymbolizer, harnessOf } from "./symbols.js";
 
 type Inspector = typeof InspectorModule;
 type V8 = typeof V8Module;
@@ -35,6 +35,7 @@ export const settings: ProfileSettings = {
   heapInterval: 4096,
   threshold: number(env["VITEST_REPORT_PROFILE_THRESHOLD"], 0.005),
   inlining: /^(?:1|true|yes)$/i.test(env["VITEST_REPORT_PROFILE_INLINING"] ?? ""),
+  harness: /^(?:1|true|yes)$/i.test(env["VITEST_REPORT_PROFILE_HARNESS"] ?? ""),
 };
 
 const builtin = <T>(name: string): T | undefined => {
@@ -233,7 +234,13 @@ const provider: BenchmarkProvider = {
       } catch {}
     }
 
-    const describe = createSymbolizer({ root: rootOf(), sourceMapOf, runner: [self] });
+    const root = rootOf();
+    const describe = createSymbolizer({
+      root,
+      sourceMapOf,
+      runner: [self],
+      ...(settings.harness ? {} : { harness: harnessOf(root, test.file.filepath) }),
+    });
     for (const { name, cpuCalls, heapCalls, cpu, heap } of raw)
       tasks.push({
         name,

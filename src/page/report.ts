@@ -485,6 +485,7 @@ export const render = (
         }
       });
       if (!matched.size) return;
+      $("bench-body").classList.add("profiled");
       const link = doc.createElement("a");
       link.href = "./profiles.json";
       link.textContent = "profiles.json";
@@ -684,7 +685,7 @@ const CSS_ESCAPE = (value: string): string => value.replace(/["\\]/g, "\\$&");
 const GROUP_NAMES: Record<FrameGroup, string> = {
   own: "your code",
   dependency: "other packages",
-  runner: "Vitest and tinybench",
+  runner: "the benchmark and its runner",
   node: "Node.js and V8",
 };
 
@@ -848,7 +849,12 @@ const profileViewer = (
       const index = nodes.push(node) - 1;
       depth = Math.max(depth, node.depth);
       const share = root.value ? (node.value / root.value) * 100 : 0;
-      const name = node === root ? node.label : `${node.label} (${GROUP_NAMES[groupOf(node)]})`;
+      const name =
+        node === root
+          ? node.label
+          : node.label === "(benchmark overhead)"
+            ? `${node.label}: the bench function's own code, outside the measured library`
+            : `${node.label} (${GROUP_NAMES[groupOf(node)]})`;
       const tip = `${name}: ${share.toFixed(1)}%, ${perCall(node.value)} per call${
         node.children.size && node.self ? `, ${perCall(node.self)} in itself` : ""
       }`;

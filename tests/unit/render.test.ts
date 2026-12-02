@@ -573,6 +573,8 @@ describe("profiles", () => {
       "Profile",
       "Profile",
     ]);
+    // NOTE: Cards get wider so the label leaves the bar its room.
+    expect(document.getElementById("bench-body")?.classList.contains("profiled")).toBe(true);
     expect(rows[0]?.getAttribute("role")).toBe("button");
     expect(rows[0]?.tabIndex).toBe(0);
     expect(rows[0]?.getAttribute("aria-label")).toBe(

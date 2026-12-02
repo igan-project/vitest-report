@@ -230,6 +230,11 @@ export interface ProfileSettings {
    * Whether V8 could inline functions. Off by default, so every call shows as its own frame.
    */
   inlining: boolean;
+  /**
+   * Whether the benchmark's own frames (the bench file and its helpers) were kept. Off by default:
+   * they're stripped, and their own time or bytes show as `(benchmark overhead)`.
+   */
+  harness?: boolean;
 }
 
 /**

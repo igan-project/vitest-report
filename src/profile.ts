@@ -30,6 +30,15 @@ export interface ProfilerOptions {
    * @default false
    */
   inlining?: boolean;
+  /**
+   * Keep the benchmark's own frames (`VITEST_REPORT_PROFILE_HARNESS=1`): the bench file and the
+   * files in its folder and below. By default they're stripped so graphs start at the measured
+   * library, with their own time as `(benchmark overhead)`. Keep them when bench files sit next to
+   * the library's source.
+   *
+   * @default false
+   */
+  harness?: boolean;
 }
 
 const PROFILER = new URL("./profiler.js", import.meta.url);
@@ -72,5 +81,7 @@ export const benchmarkProfiler = (options: ProfilerOptions = {}): string | undef
     process.env["VITEST_REPORT_PROFILE_THRESHOLD"] = String(options.threshold);
   if (options.inlining !== undefined)
     process.env["VITEST_REPORT_PROFILE_INLINING"] = options.inlining ? "1" : "0";
+  if (options.harness !== undefined)
+    process.env["VITEST_REPORT_PROFILE_HARNESS"] = options.harness ? "1" : "0";
   return fileURLToPath(PROFILER);
 };

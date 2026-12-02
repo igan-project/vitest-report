@@ -19,12 +19,19 @@ export interface CallFrame {
 }
 
 /**
- * A frame's label and where its code comes from, see {@link FrameGroup}.
+ * A frame's label and where its code comes from, see {@link FrameGroup}. `harness` is the
+ * benchmark's own code (the bench file and its helpers), which the folder strips.
  */
 export interface FrameInfo {
   label: string;
-  group: FrameGroup;
+  group: FrameGroup | "harness";
 }
+
+/**
+ * The frame that stands for the benchmark's own time once its frames are stripped: the bench
+ * function's closure and anything else of the harness that calls nothing measured.
+ */
+const OVERHEAD = "(benchmark overhead)";
 
 /**
  * A `.cpuprofile` (`Profiler.Profile`), the fields the folder reads.
@@ -134,9 +141,13 @@ const node = (label: string, group: FrameGroup): Trie => ({
  * Folds stacks into a flame graph:
  *
  * - Every frame gets its label and group from `describe`.
- * - The frames above the benchmarked function (the runner's and Node's) are cut, so every stack
- *   starts at the function itself. A stack with nothing else is the runner's own overhead and is
- *   dropped; the collector and `(program)` are kept as their own stacks.
+ * - The frames above the benchmarked function (the runner's and Node's) are cut. A stack with nothing
+ *   else is the runner's own overhead and is dropped; the collector and `(program)` are kept as
+ *   their own stacks.
+ * - The harness's frames (group `harness`: the bench function and its helpers) are stripped wherever
+ *   they are, so stacks start at the measured library's functions. Stacks that become the same
+ *   merge. Time or bytes of the harness itself, with nothing measured below, go to one
+ *   {@link OVERHEAD} frame at the top, so the shares still add up to the whole.
  * - A frame repeated right below itself (a function and its inner arrow function, through a source
  *   map) shows once.
  * - Frames that weigh less than `threshold` of the total fold into their parent; at the top they go
@@ -159,18 +170,23 @@ export const foldSamples = (
       frames = [{ label: leaf.functionName, group: "node" }];
     else {
       const infos = named.map(describe);
-      const start = infos.findIndex((info) => info.group === "own" || info.group === "dependency");
+      const start = infos.findIndex(
+        (info) => info.group === "own" || info.group === "dependency" || info.group === "harness"
+      );
       if (start < 0) continue;
-      frames = infos.slice(start);
+      frames = infos.slice(start).filter((info) => info.group !== "harness");
+      if (!frames.length) frames = [{ label: OVERHEAD, group: "runner" }];
     }
     let at = root;
     at.total += weight;
     let previous = "";
     for (const { label, group } of frames) {
-      if (label === previous) continue;
-      previous = label;
-      let next = at.children.get(label);
-      if (!next) at.children.set(label, (next = node(label, group)));
+      if (`${group}\0${label}` === previous) continue;
+      previous = `${group}\0${label}`;
+      // NOTE: The same label in two groups (`format` of the library and of a dependency) stays apart.
+      const key = `${group}\0${label}`;
+      let next = at.children.get(key);
+      if (!next) at.children.set(key, (next = node(label, group as FrameGroup)));
       next.total += weight;
       at = next;
     }
@@ -181,10 +197,10 @@ export const foldSamples = (
   const min = root.total * threshold;
   let other = 0;
   const prune = (parent: Trie) => {
-    for (const [label, child] of parent.children) {
+    for (const [key, child] of parent.children) {
       if (child.total >= min) prune(child);
       else {
-        parent.children.delete(label);
+        parent.children.delete(key);
         if (parent === root) other += child.total;
         else parent.self += child.total;
       }
@@ -192,10 +208,11 @@ export const foldSamples = (
   };
   prune(root);
   if (other > 0) {
-    const rest = root.children.get("(other)") ?? node("(other)", "node");
+    const key = "node\0(other)";
+    const rest = root.children.get(key) ?? node("(other)", "node");
     rest.self += other;
     rest.total += other;
-    root.children.set("(other)", rest);
+    root.children.set(key, rest);
   }
 
   const frames: [string, FrameGroup][] = [];

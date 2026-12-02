@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, test } from "vitest";
-import { createSymbolizer } from "../../src/symbols.js";
+import { createSymbolizer, harnessOf } from "../../src/symbols.js";
 
 const root = mkdtempSync(join(tmpdir(), "vitest-report-symbols-"));
 const at = (url: string, functionName: string, lineNumber = 0, columnNumber = 0) => ({
@@ -116,6 +116,40 @@ describe("createSymbolizer", () => {
     expect(inline(at(transformed, "t"))).toEqual({
       label: "src/zone.ts:resolveZone",
       group: "own",
+    });
+  });
+});
+
+describe("harnessOf", () => {
+  const harness = harnessOf("/repo", "/repo/benchmarks/units.bench.ts");
+
+  test("the bench file and the files in its folder are the benchmark's", () => {
+    expect(harness("/repo/benchmarks/units.bench.ts")).toBe(true);
+    expect(harness("/repo/benchmarks/libraries.ts")).toBe(true);
+    expect(harness("/repo/benchmarks/helpers/compile.ts")).toBe(true);
+  });
+
+  test("the library's source and other folders aren't", () => {
+    expect(harness("/repo/src/index.ts")).toBe(false);
+    expect(harness("/repo/dist/index.js")).toBe(false);
+    expect(harness("/repo/benchmarks-data/x.ts")).toBe(false);
+  });
+
+  test("a bench file at the project root only claims itself", () => {
+    const top = harnessOf("/repo", "/repo/a.bench.ts");
+    expect(top("/repo/a.bench.ts")).toBe(true);
+    expect(top("/repo/src/index.ts")).toBe(false);
+  });
+
+  test("the symbolizer groups the benchmark's frames as harness, through source maps too", () => {
+    const describeFrame = createSymbolizer({
+      root,
+      harness: (path) => path.endsWith("plain.js") || path.endsWith(join("src", "zone.ts")),
+    });
+    expect(describeFrame(at(pathToFileURL(join(root, "plain.js")).href, "")).group).toBe("harness");
+    expect(describeFrame(at(bundle, "e", 0, 6))).toEqual({
+      label: "src/zone.ts:resolveZone",
+      group: "harness",
     });
   });
 });

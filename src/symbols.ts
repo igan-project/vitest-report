@@ -8,7 +8,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CallFrame, FrameInfo } from "./fold.js";
-import type { FrameGroup } from "./schema.js";
 import { declarationsOf, decodeVlq, type SourceMap } from "./size.js";
 
 /**
@@ -119,6 +118,16 @@ const packageOf = (path: string): { name: string; file: string } | null => {
 const mangled = (name: string): boolean => /^[\w$]{1,2}$/.test(name);
 
 /**
+ * Whether one of the project's files belongs to the benchmark rather than to the library it
+ * measures: the bench file Vitest is running, and any file in its folder or below it (other bench
+ * files, helpers such as a shared `libraries.ts`), unless that folder is the project root.
+ */
+export const harnessOf = (root: string, benchFile: string): ((path: string) => boolean) => {
+  const folder = dirname(benchFile);
+  return (path) => path === benchFile || (folder !== root && path.startsWith(`${folder}${sep}`));
+};
+
+/**
  * Creates the `describe` function {@link foldSamples} labels frames with.
  *
  * - `root` is the project: its own files are labeled relative to it.
@@ -126,14 +135,18 @@ const mangled = (name: string): boolean => /^[\w$]{1,2}$/.test(name);
  *   its file's, e.g. the inline map of a module Vitest transformed. Other files' maps come from
  *   their source map comment or `<file>.map`.
  * - `runner` are files that count as the runner wherever they are, e.g. the profiler itself.
+ * - `harness` tells the project's own files that belong to the benchmark (the bench file and its
+ *   helpers) from the library it measures; their frames get the group `harness`.
  */
 export const createSymbolizer = ({
   root,
   sourceMapOf = () => undefined,
+  harness = () => false,
   runner = [],
 }: {
   root: string;
   sourceMapOf?: (path: string) => string | undefined;
+  harness?: (path: string) => boolean;
   runner?: string[];
 }): ((frame: CallFrame) => FrameInfo) => {
   const maps = new Map<string, Mapping | null>();
@@ -169,7 +182,7 @@ export const createSymbolizer = ({
     return owner;
   };
 
-  const fileLabel = (path: string): { file: string; group: FrameGroup } => {
+  const fileLabel = (path: string): { file: string; group: FrameInfo["group"] } => {
     const pkg = packageOf(path);
     if (pkg)
       return {
@@ -177,7 +190,10 @@ export const createSymbolizer = ({
         group: RUNNERS.test(pkg.name) ? "runner" : "dependency",
       };
     const local = relative(root, path).split(sep).join("/");
-    return { file: local.startsWith("../") ? path : local, group: "own" };
+    return {
+      file: local.startsWith("../") ? path : local,
+      group: harness(path) ? "harness" : "own",
+    };
   };
 
   const describe = (frame: CallFrame): FrameInfo => {
