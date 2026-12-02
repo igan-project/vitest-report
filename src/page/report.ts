@@ -316,10 +316,13 @@ export const render = (doc: Document, data: ReportData): void => {
         compared += 1;
         const factor = own.hz / rival.hz;
         if (factor >= 1) leads += 1;
+        // NOTE: A gap that rounds to 1.0× is within noise either way, so it's neutral, not a loss.
         ratio =
-          factor >= 1
-            ? `<p class="ratio ahead">${times(factor)} faster than ${escape(rival.name)}</p>`
-            : `<p class="ratio behind">${times(1 / factor)} slower than ${escape(rival.name)}</p>`;
+          times(Math.max(factor, 1 / factor)) === times(1)
+            ? `<p class="ratio even">About as fast as ${escape(rival.name)}</p>`
+            : factor >= 1
+              ? `<p class="ratio ahead">${times(factor)} faster than ${escape(rival.name)}</p>`
+              : `<p class="ratio behind">${times(1 / factor)} slower than ${escape(rival.name)}</p>`;
       } else if (tasks.length > 1 && tasks[0] && tasks[1]) {
         ratio = `<p class="ratio even">${escape(tasks[0].name)} leads, ${times(tasks[0].hz / tasks[1].hz)} ahead of ${escape(tasks[1].name)}</p>`;
       } else ratio = `<p class="ratio even">Single benchmark</p>`;
