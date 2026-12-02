@@ -116,7 +116,7 @@ export class VitestReportReporter implements Reporter {
  *
  *   export default defineConfig({
  *     test: {
- *       reporters: ["default", vitestReport({ outDir: "site", subject: "yuga" })],
+ *       reporters: ["default", vitestReport({ outDir: "site", subject: "yugajs" })],
  *     },
  *   });
  *   ```;

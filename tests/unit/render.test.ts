@@ -16,7 +16,7 @@ const page = (
   data: Omit<ReportData, "config">,
   options: Parameters<typeof resolveOptions>[0] = {}
 ) => {
-  const config = resolveOptions({ subject: "yuga", ...options }, "/nowhere", {}).page;
+  const config = resolveOptions({ subject: "yugajs", ...options }, "/nowhere", {}).page;
   const window = new Window({ url: "http://localhost/" });
   const html = renderTemplate(template, config)
     // NOTE: The test renders directly, without loading report.js or the fonts.
@@ -36,26 +36,26 @@ const reference = {
 };
 
 /**
- * A benchmark of `yuga` against `other`, fastest first like the reporter writes it.
+ * A benchmark of `yugajs` against `other`, fastest first like the reporter writes it.
  */
 const versus = (name: string, own: number, other: number) => ({
   name: `Scenario > ${name}`,
   tasks: [
-    { name: "yuga", hz: own, rme: 1, mean: 1, p99: 1, samples: 10, rank: 1 },
+    { name: "yugajs", hz: own, rme: 1, mean: 1, p99: 1, samples: 10, rank: 1 },
     { name: "other", hz: other, rme: 1, mean: 1, p99: 1, samples: 10, rank: 2 },
   ].toSorted((a, b) => b.hz - a.hz),
 });
 
 describe("the report page", () => {
   const { document } = page(reference, {
-    title: "yuga",
+    title: "yugajs",
     repository: "https://github.com/igan-project/yuga",
   });
   const text = (selector: string) =>
     document.querySelector(selector)?.textContent?.replace(/\s+/g, " ").trim();
 
   test("has a headline sentence for tests, benchmarks and size", () => {
-    expect(text("#title")).toBe("yuga");
+    expect(text("#title")).toBe("yugajs");
     expect(text("#verdict")).toMatch(
       /^[\d,]+ tests passing\. Fastest in \d+ of \d+ benchmarks\. \d+\.\d\d kB brotli\.$/
     );
@@ -89,7 +89,7 @@ describe("the report page", () => {
       file.tests.flatMap((entry) => entry.benchmarks)
     );
     expect(document.querySelectorAll("#bench-body .card")).toHaveLength(scenarios.length);
-    expect(text("#bench-body .area header p")).toMatch(/^yuga is fastest in \d+ of \d+$/);
+    expect(text("#bench-body .area header p")).toMatch(/^yugajs is fastest in \d+ of \d+$/);
     const card = document.querySelector("#bench-body .card")!;
     const rates = [...card.querySelectorAll(".bars li")].map((row) =>
       row.querySelector(".bar i")!.getAttribute("style")
