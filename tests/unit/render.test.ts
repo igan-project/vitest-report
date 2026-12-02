@@ -101,6 +101,10 @@ describe("the report page", () => {
     );
   });
 
+  test("shows the benchmarks section", () => {
+    expect((document.getElementById("benchmarks") as HTMLElement).hidden).toBe(false);
+  });
+
   test("filtering moves matches to the front and grays out the rest, hiding nothing", () => {
     const filter = document.getElementById("filter") as HTMLInputElement;
     const cards = document.querySelectorAll("#bench-body .card").length;
@@ -329,6 +333,25 @@ describe("partial reports", () => {
       ["ratio ahead", "1.5× faster than other"],
       ["ratio behind", "2.0× slower than other"],
     ]);
+  });
+
+  test("a test-only report hides the benchmarks section", () => {
+    const { document } = page({
+      meta: null,
+      tests: reference.tests,
+      benchmarks: null,
+      sizes: null,
+    });
+    expect((document.getElementById("benchmarks") as HTMLElement).hidden).toBe(true);
+    expect(document.querySelector("#verdict")?.textContent).not.toMatch(/benchmark/);
+  });
+
+  test("a benchmark report without results hides the section, failures still show it", () => {
+    const empty = renderData({ benchmarks: benchmarksReport([], []) });
+    expect((empty.getElementById("benchmarks") as HTMLElement).hidden).toBe(true);
+    const failed = renderData({ benchmarks: benchmarksReport([], ["Error: boom"]) });
+    expect((failed.getElementById("benchmarks") as HTMLElement).hidden).toBe(false);
+    expect(failed.querySelector("#failed-benchmarks")).not.toBeNull();
   });
 
   test("an empty report says so", () => {

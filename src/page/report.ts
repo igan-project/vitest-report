@@ -247,9 +247,9 @@ export const render = (doc: Document, data: ReportData): void => {
   }
 
   // Benchmarks
+  // NOTE: Without benchmark results the section isn't shown at all, a project may have none.
   if (!benchmarks) {
-    $("bench-body").innerHTML =
-      `<p class="empty">No benchmark results yet. Run <code>vitest bench</code> with the reporter to add them.</p>`;
+    $("benchmarks").hidden = true;
   } else {
     type Scenario = { title: string; area: string; tasks: BenchmarkTask[] };
     const areas = new Map<string, Scenario[]>();
@@ -369,7 +369,9 @@ export const render = (doc: Document, data: ReportData): void => {
           <ul class="failures">${broken.join("")}</ul>
         </section>`
       : "";
-    $("bench-body").innerHTML = html || `<p class="empty">The benchmark report has no results.</p>`;
+    $("bench-body").innerHTML = html;
+    // NOTE: Benchmarks that only failed still show, so their errors are listed.
+    $("benchmarks").hidden = !html && !broken.length;
 
     if (compared)
       verdict.push(
