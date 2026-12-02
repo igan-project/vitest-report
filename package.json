@@ -1,6 +1,6 @@
 {
   "name": "@igan/vitest-report",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A Vitest reporter that publishes tests, benchmarks and bundle size as one static report page",
   "keywords": [
     "benchmark",
