@@ -166,7 +166,7 @@ export interface Meta {
   /**
    * When each kind of run last wrote its data file, as ISO 8601 strings.
    */
-  runs: { tests?: string; benchmarks?: string };
+  runs: { tests?: string; benchmarks?: string; profiles?: string };
   /**
    * `process.version`, e.g. `"v26.13.0"`.
    */
@@ -197,4 +197,117 @@ export interface SizesReport {
    * All bytes add up to `total`.
    */
   files: [file: string, items: [label: string, bytes: number][]][];
+}
+
+/**
+ * Where a profiled frame's code comes from: the project's own code (or the subject package),
+ * another package in node_modules, the test runner (Vitest, tinybench, this reporter), or Node.js
+ * and V8 (`node:` modules, builtins, the garbage collector).
+ */
+export type FrameGroup = "own" | "dependency" | "runner" | "node";
+
+/**
+ * How a profiling pass ran.
+ */
+export interface ProfileSettings {
+  /**
+   * The target CPU profiling time per function, in milliseconds; allocations get half of it.
+   */
+  time: number;
+  /**
+   * The CPU sampling interval, in microseconds.
+   */
+  interval: number;
+  /**
+   * The average bytes between allocation samples.
+   */
+  heapInterval: number;
+  /**
+   * Frames that weigh less than this share of a profile fold into their parent.
+   */
+  threshold: number;
+  /**
+   * Whether V8 could inline functions. Off by default, so every call shows as its own frame.
+   */
+  inlining: boolean;
+  /**
+   * Whether the benchmark's own frames (the bench file and its helpers) were kept. Off by default:
+   * they're stripped, and their own time or bytes show as `(benchmark overhead)`.
+   */
+  harness?: boolean;
+}
+
+/**
+ * A flame graph of one benchmark function, folded into stacks.
+ */
+export interface Flame {
+  /**
+   * How many times the function was called while it was profiled; divide a weight by it for the
+   * weight per call.
+   */
+  calls: number;
+  /**
+   * Folded stacks, root first, as `[stack, weight]`. `stack` is `;`-separated indexes into
+   * {@link ProfilesReport.frames}; `weight` is the frame's own (self) weight in that stack, in
+   * microseconds of CPU time or bytes allocated, summed over all calls. Frames below the report's
+   * `threshold` are folded into their parent, the frames of the runner above the function are cut.
+   */
+  stacks: [stack: string, weight: number][];
+}
+
+/**
+ * The profiles of one `bench()` function.
+ */
+export interface TaskProfile {
+  /**
+   * The name given to `bench()`, as in `benchmarks.json`.
+   */
+  name: string;
+  /**
+   * Sampled CPU time.
+   */
+  cpu?: Flame;
+  /**
+   * Sampled allocations, including objects already collected.
+   */
+  memory?: Flame;
+}
+
+/**
+ * The profiles of one benchmark, matched to `benchmarks.json` by file, project and name.
+ */
+export interface BenchmarkProfile {
+  /**
+   * The scenario name, as in `benchmarks.json`.
+   */
+  name: string;
+  tasks: TaskProfile[];
+}
+
+/**
+ * `profiles.json`: per-benchmark CPU and allocation profiles, from a profiling pass
+ * (`VITEST_REPORT_PROFILE=1 vitest bench` with the `benchmarkProfiler()` provider).
+ */
+export interface ProfilesReport {
+  schema: "vitest-report/profiles";
+  version: typeof SCHEMA_VERSION;
+  /**
+   * When the profiling run ended, as an ISO 8601 string.
+   */
+  date: string;
+  settings: ProfileSettings;
+  /**
+   * Every frame of every stack, as `[label, group]`. A label is `file:function`: a path relative to
+   * the project for its own code (through source maps when there are any), `package/file:function`
+   * for dependencies, `node:module:function` for Node.js and `function (native)` for builtins.
+   */
+  frames: [label: string, group: FrameGroup][];
+  files: {
+    /**
+     * The file's path relative to the Vitest root, with forward slashes.
+     */
+    path: string;
+    project: string;
+    benchmarks: BenchmarkProfile[];
+  }[];
 }

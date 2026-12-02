@@ -5,9 +5,16 @@ import { join } from "node:path";
 import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, test } from "vitest";
+import type { ViteUserConfig } from "vitest/config";
 import { startVitest, type CliOptions } from "vitest/node";
 import type { VitestReportOptions } from "../../src/index.js";
-import type { BenchmarksReport, Meta, SizesReport, TestsReport } from "../../src/schema.js";
+import type {
+  BenchmarksReport,
+  Meta,
+  ProfilesReport,
+  SizesReport,
+  TestsReport,
+} from "../../src/schema.js";
 
 // NOTE: Runs the built package, the same files that are published. `pnpm test` builds first.
 const DIST = new URL("../../dist/", import.meta.url);
@@ -34,7 +41,8 @@ const sink = () => {
 
 const start = async (
   report: VitestReportOptions,
-  options: CliOptions & { benchmarkOnly?: boolean } = {}
+  options: CliOptions & { benchmarkOnly?: boolean } = {},
+  overrides?: ViteUserConfig
 ) => {
   const { vitestReport } = (await import(
     new URL("index.js", DIST).href
@@ -45,7 +53,7 @@ const start = async (
   const vitest = await startVitest(
     [],
     { root, run: true, watch: false, reporters: [vitestReport(report)], ...options },
-    undefined,
+    overrides,
     { stdout: stdout.stream, stderr: stderr.stream }
   );
   return { vitest, output: () => stdout.text() + stderr.text() };
@@ -171,6 +179,69 @@ describe("a test run, then a benchmark run, into one folder", () => {
 
     const meta = read<Meta>("meta.json");
     expect(Object.keys(meta.runs).toSorted()).toEqual(["benchmarks", "tests"]);
+  });
+
+  test("a profiling run adds profiles.json and keeps the measured benchmarks.json", async () => {
+    const before = readFileSync(join(outDir, "benchmarks.json"), "utf8");
+    const { benchmarkProfiler } = (await import(
+      new URL("index.js", DIST).href
+    )) as typeof import("../../src/index.js");
+    const provider = benchmarkProfiler({ enabled: true, time: 10 });
+    expect(provider).toMatch(/profiler\.js$/);
+    const { vitest } = await start(
+      { outDir, sizes: sizesFile },
+      { benchmarkOnly: true } as CliOptions,
+      { test: { benchmark: { provider } } }
+    );
+    await vitest.close();
+    process.exitCode = 0;
+
+    expect(readFileSync(join(outDir, "benchmarks.json"), "utf8")).toBe(before);
+    const profiles = read<ProfilesReport>("profiles.json");
+    expect(profiles).toMatchObject({ schema: "vitest-report/profiles", version: 1 });
+    expect(profiles.settings).toMatchObject({ time: 10, inlining: false });
+    const [file] = profiles.files;
+    expect(file?.path).toBe("bench/compare.bench.ts");
+    // NOTE: "throws" fails like in the measured run and has no profile.
+    expect(file?.benchmarks.map((benchmark) => benchmark.name)).toEqual([
+      "Arrays > sum",
+      "Arrays > copy",
+      "Strings > join",
+    ]);
+    const copy = file!.benchmarks[1]!.tasks.find((task) => task.name === "fixture-lib")!;
+    expect(copy.cpu?.calls).toBeGreaterThan(0);
+    // NOTE: The bench functions are all inline, so with the bench file's frames stripped their time
+    // is benchmark overhead, the collector or `(program)`; never the runner's or the bench file's.
+    const roots = (flame: NonNullable<typeof copy.cpu>) =>
+      flame.stacks.map(([stack]) => profiles.frames[Number(stack.split(";")[0])]![0]);
+    for (const label of roots(copy.cpu!))
+      expect(label).toMatch(/^\((benchmark overhead|garbage collector|program|other)\)$/);
+    expect(profiles.frames.some(([label]) => label.includes("bench/"))).toBe(false);
+    // NOTE: `values.slice()` copies 100 numbers: at least 400 bytes per call. V8 books a builtin's
+    // allocations to its caller, the stripped bench function, so they're benchmark overhead.
+    expect(roots(copy.memory!)).toEqual(["(benchmark overhead)"]);
+    const allocated = copy.memory!.stacks.reduce((sum, [, weight]) => sum + weight, 0);
+    expect(allocated / copy.memory!.calls).toBeGreaterThan(400);
+    expect(profiles.frames.filter(([, group]) => group === "runner")).toEqual([
+      ["(benchmark overhead)", "runner"],
+    ]);
+
+    const meta = read<Meta>("meta.json");
+    expect(Object.keys(meta.runs).toSorted()).toEqual(["benchmarks", "profiles", "tests"]);
+
+    // NOTE: A profiling run that runs no benchmark (all filtered out) still leaves both files alone.
+    const profilesBefore = readFileSync(join(outDir, "profiles.json"), "utf8");
+    const filtered = await start(
+      { outDir, sizes: sizesFile },
+      { benchmarkOnly: true, testNamePattern: "matches nothing" } as CliOptions,
+      { test: { benchmark: { provider } } }
+    );
+    await filtered.vitest.close();
+    process.exitCode = 0;
+    expect(readFileSync(join(outDir, "benchmarks.json"), "utf8")).toBe(before);
+    expect(readFileSync(join(outDir, "profiles.json"), "utf8")).toBe(profilesBefore);
+    delete process.env["VITEST_REPORT_PROFILE"];
+    delete process.env["VITEST_REPORT_PROFILE_TIME"];
   });
 });
 

@@ -2,6 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { profilingEnv } from "../../src/profile.js";
 import { IGAN_THEME, repositoryUrl, resolveOptions, safeHref } from "../../src/options.js";
 
 const project = (pkg: object) => {
@@ -137,5 +138,15 @@ describe("resolveOptions", () => {
     expect(resolved.page.logo).toBeNull();
     expect(resolved.page.subject).toBeNull();
     expect(resolved.sizes).toBe(false);
+  });
+});
+
+describe("profilingEnv", () => {
+  test("is on when VITEST_REPORT_PROFILE is set, except to 0, false or no", () => {
+    expect(profilingEnv({})).toBe(false);
+    expect(profilingEnv({ VITEST_REPORT_PROFILE: "1" })).toBe(true);
+    expect(profilingEnv({ VITEST_REPORT_PROFILE: "true" })).toBe(true);
+    for (const off of ["", "0", "false", "No"])
+      expect(profilingEnv({ VITEST_REPORT_PROFILE: off })).toBe(false);
   });
 });

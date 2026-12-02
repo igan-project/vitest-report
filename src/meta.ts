@@ -57,7 +57,7 @@ export const collectMeta = ({
 }: {
   root: string;
   vitest: string;
-  kinds: ReadonlyArray<"tests" | "benchmarks">;
+  kinds: ReadonlyArray<"tests" | "benchmarks" | "profiles">;
   previous?: Partial<Meta> | null;
   env?: NodeJS.ProcessEnv;
   date?: Date;

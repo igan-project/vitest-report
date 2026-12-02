@@ -537,7 +537,225 @@
         border-radius: 2px;
       }
 
+      /* Profiles: an icicle graph per benchmark function, in a dialog opened from its row */
+      /* NOTE: Rows with a "Profile" label need wider cards, or the bar has no room left. */
+      #bench-body.profiled .cards {
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
+      }
+      .bars.profiled li {
+        grid-template-columns: minmax(56px, 26%) minmax(48px, 1fr) auto auto;
+      }
+      .bars li.flame-row {
+        cursor: pointer;
+      }
+      .bars li.flame-row:hover {
+        background: color-mix(in srgb, var(--accent) 12%, transparent);
+      }
+      .bars li.flame-row:focus-visible {
+        outline: 2px solid var(--highlight);
+        outline-offset: -2px;
+      }
+      .flame-open {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        color: var(--highlight);
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .flame-open svg {
+        fill: currentColor;
+      }
+      .bars li.flame-row:hover .flame-open span {
+        text-decoration: underline;
+        text-underline-offset: 2px;
+      }
+      button:focus-visible {
+        outline: 2px solid var(--highlight);
+        outline-offset: 2px;
+      }
+      .flame-dialog {
+        width: min(1100px, calc(100vw - 16px));
+        max-width: none;
+        max-height: calc(100vh - 32px);
+        padding: 20px 22px 18px;
+        border: 1px solid var(--rule);
+        border-radius: 14px;
+        background: var(--paper);
+        color: var(--ink);
+      }
+      .flame-dialog::backdrop {
+        background: rgb(0 0 0 / 0.45);
+      }
+      .flame-head {
+        display: flex;
+        align-items: start;
+        justify-content: space-between;
+        gap: 16px;
+      }
+      .flame-head h3 {
+        font-size: 18px;
+        overflow-wrap: anywhere;
+      }
+      .flame-close {
+        flex: none;
+        width: 32px;
+        height: 32px;
+        border: 1px solid var(--rule);
+        border-radius: 8px;
+        background: var(--sheet);
+        color: inherit;
+        font: inherit;
+        font-size: 18px;
+        line-height: 1;
+        cursor: pointer;
+      }
+      .flame-tools {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px 16px;
+        margin: 14px 0 10px;
+      }
+      .seg {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+      .seg button {
+        padding: 5px 11px;
+        border: 1px solid var(--rule);
+        border-radius: 8px;
+        background: var(--sheet);
+        color: inherit;
+        font: inherit;
+        font-size: 13.5px;
+        cursor: pointer;
+      }
+      .seg button[aria-pressed="true"] {
+        border-color: var(--accent);
+        background: var(--accent);
+        color: #fff;
+      }
+      .flame-total {
+        margin: 0 0 10px;
+        font-size: 14px;
+      }
+      .flame-scroll {
+        max-height: 60vh;
+        overflow: auto;
+        border: 1px solid var(--rule);
+        border-radius: 10px;
+        background: var(--sheet);
+      }
+      .flame {
+        position: relative;
+        min-width: 100%;
+      }
+      .flame .fr {
+        position: absolute;
+        height: 21px;
+        overflow: hidden;
+        padding: 0 5px;
+        border: 0;
+        border-radius: 3px;
+        color: var(--ink);
+        font:
+          12px/21px "IBM Plex Sans",
+          system-ui,
+          sans-serif;
+        text-align: left;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        cursor: pointer;
+      }
+      .flame .fr:hover,
+      .flame .fr.focus {
+        z-index: 1;
+        outline: 2px solid var(--ink);
+        outline-offset: -2px;
+      }
+      .flame .fr:focus-visible {
+        z-index: 2;
+        outline-offset: -2px;
+      }
+      .fr.root {
+        background: var(--rule);
+        font-weight: 600;
+      }
+      .fr.own.h0 {
+        background: color-mix(in srgb, var(--accent) 34%, var(--paper));
+      }
+      .fr.own.h1 {
+        background: color-mix(in srgb, var(--accent) 44%, var(--paper));
+      }
+      .fr.own.h2 {
+        background: color-mix(in srgb, var(--accent) 26%, var(--paper));
+      }
+      .fr.dependency.h0 {
+        background: color-mix(in srgb, var(--soft) 34%, var(--paper));
+      }
+      .fr.dependency.h1 {
+        background: color-mix(in srgb, var(--soft) 44%, var(--paper));
+      }
+      .fr.dependency.h2 {
+        background: color-mix(in srgb, var(--soft) 26%, var(--paper));
+      }
+      .fr.node {
+        background: color-mix(in srgb, var(--skip) 32%, var(--paper));
+      }
+      .fr.node.h1 {
+        background: color-mix(in srgb, var(--skip) 42%, var(--paper));
+      }
+      .fr.runner {
+        background: color-mix(in srgb, var(--pass) 22%, var(--paper));
+      }
+      .flame-hover {
+        position: absolute;
+        z-index: 3;
+        max-width: min(420px, calc(100% - 16px));
+        padding: 6px 9px;
+        border-radius: 8px;
+        background: var(--ink);
+        color: var(--paper);
+        font-size: 12.5px;
+        line-height: 1.4;
+        pointer-events: none;
+        overflow-wrap: anywhere;
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 16px;
+        margin: 0;
+        padding: 0;
+        color: var(--soft);
+        font-size: 13px;
+        list-style: none;
+      }
+      .legend i {
+        display: inline-block;
+        width: 10px;
+        height: 10px;
+        margin-right: 6px;
+        border-radius: 2px;
+      }
+      .legend .fr {
+        position: static;
+      }
+      .flame-dialog .size-tip {
+        margin: 8px 0 6px;
+      }
+
       @media (max-width: 640px) {
+        .flame-open span {
+          display: none;
+        }
+        .flame-dialog {
+          padding: 16px 14px 14px;
+        }
         main {
           padding-top: 40px;
         }
@@ -597,6 +815,37 @@
       </section>
     </main>
     <footer id="footer"></footer>
+
+    <dialog class="flame-dialog" id="flame" aria-labelledby="flame-title">
+      <div class="flame-head">
+        <h3 id="flame-title"></h3>
+        <button type="button" class="flame-close" id="flame-close" aria-label="Close">×</button>
+      </div>
+      <div class="flame-tools">
+        <div class="seg" role="group" aria-label="Benchmark function" id="flame-tasks"></div>
+        <div class="seg" role="group" aria-label="Profile" id="flame-kinds">
+          <button type="button" data-kind="cpu" aria-pressed="true">CPU</button>
+          <button type="button" data-kind="memory" aria-pressed="false">Memory</button>
+        </div>
+      </div>
+      <p class="flame-total" id="flame-total"></p>
+      <div class="flame-scroll">
+        <div
+          class="flame"
+          id="flame-graph"
+          role="group"
+          aria-label="Flame graph, callers above callees"
+        ></div>
+      </div>
+      <p class="size-tip" id="flame-tip" aria-live="polite"></p>
+      <ul class="legend">
+        <li><i class="fr own h0"></i>Your code</li>
+        <li><i class="fr dependency h0"></i>Other packages</li>
+        <li><i class="fr node"></i>Node.js and V8</li>
+        <li><i class="fr runner"></i>Benchmark overhead</li>
+      </ul>
+      <div class="flame-hover" id="flame-hover" hidden></div>
+    </dialog>
 
     <script type="module" src="./report.js"></script>
   </body>
