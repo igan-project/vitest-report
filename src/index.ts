@@ -1,3 +1,4 @@
+export { benchmarkProfiler, type ProfilerOptions } from "./profile.js";
 export { vitestReport, VitestReportReporter } from "./reporter.js";
 export {
   IGAN_THEME,

@@ -2,8 +2,14 @@ import { readFileSync } from "node:fs";
 import { Window } from "happy-dom";
 import { describe, expect, test } from "vitest";
 import { resolveOptions } from "../../src/options.js";
-import { render, type ReportData } from "../../src/page/report.js";
-import type { BenchmarksReport, Meta, SizesReport, TestsReport } from "../../src/schema.js";
+import { flameTree, render, type ReportData } from "../../src/page/report.js";
+import type {
+  BenchmarksReport,
+  Meta,
+  ProfilesReport,
+  SizesReport,
+  TestsReport,
+} from "../../src/schema.js";
 import { renderTemplate } from "../../src/site.js";
 
 const read = <T>(path: string): T =>
@@ -24,8 +30,8 @@ const page = (
     .replace(/<link[^>]*>/g, "");
   window.document.write(html);
   const document = window.document as unknown as Document;
-  render(document, { config, ...data });
-  return { document, config, window };
+  const view = render(document, { config, ...data });
+  return { document, config, window, view };
 };
 
 const reference = {
@@ -472,5 +478,157 @@ describe("errors outside tests and benchmarks", () => {
     });
     expect(textOf(errors, "#failed-benchmarks h3")).toBe("1 error outside benchmarks");
     expect(textOf(errors, "#verdict")).toBe("1 error outside benchmarks.");
+  });
+});
+
+describe("profiles", () => {
+  const benchmarks: BenchmarksReport = {
+    schema: "vitest-report/benchmarks",
+    version: 1,
+    date: "2026-01-01T00:00:00.000Z",
+    files: [
+      {
+        path: "bench/a.bench.ts",
+        project: "",
+        state: "passed",
+        errors: [],
+        tests: [
+          {
+            name: "parse",
+            suites: ["Parsing"],
+            state: "passed",
+            errors: [],
+            benchmarks: [versus("parse", 2000, 1000), versus("format", 2000, 1000)],
+          },
+        ],
+      },
+    ],
+    unhandledErrors: [],
+  };
+  const profiles: ProfilesReport = {
+    schema: "vitest-report/profiles",
+    version: 1,
+    date: "2026-01-01T00:00:00.000Z",
+    settings: { time: 100, interval: 100, heapInterval: 4096, threshold: 0.005, inlining: false },
+    frames: [
+      ["bench/a.bench.ts:12", "own"],
+      ["src/parse.ts:parse", "own"],
+      [XSS, "dependency"],
+      ["(garbage collector)", "node"],
+    ],
+    files: [
+      {
+        path: "bench/a.bench.ts",
+        project: "",
+        benchmarks: [
+          {
+            name: "Scenario > parse",
+            tasks: [
+              {
+                name: "yugajs",
+                cpu: {
+                  calls: 100,
+                  stacks: [
+                    ["0", 100],
+                    ["0;1", 600],
+                    ["0;1;2", 200],
+                    ["3", 100],
+                  ],
+                },
+                memory: { calls: 50, stacks: [["0;1", 3200]] },
+              },
+              { name: "other", cpu: { calls: 100, stacks: [["2", 500]] } },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  test("flameTree adds up the stacks under the function's name", () => {
+    const root = flameTree(
+      profiles.files[0]!.benchmarks[0]!.tasks[0]!.cpu!,
+      profiles.frames,
+      "yugajs"
+    );
+    expect(root.label).toBe("yugajs");
+    expect(root.value).toBe(1000);
+    const bench = root.children.get(0)!;
+    expect([bench.value, bench.self]).toEqual([900, 100]);
+    expect(bench.children.get(1)!.children.get(2)).toMatchObject({
+      label: XSS,
+      value: 200,
+      depth: 3,
+    });
+    expect(root.children.get(3)).toMatchObject({ label: "(garbage collector)", value: 100 });
+  });
+
+  test("a profiled row has a button that opens its flame graph, others don't", () => {
+    const { document } = page({ meta: null, tests: null, benchmarks, sizes: null, profiles });
+    const buttons = [...document.querySelectorAll<HTMLElement>(".flame-open")];
+    // NOTE: Only "Scenario > parse" was profiled, both its functions.
+    expect(buttons.map((button) => button.closest("li")?.dataset["task"])).toEqual([
+      "yugajs",
+      "other",
+    ]);
+    expect(buttons[0]?.getAttribute("aria-label")).toBe(
+      "CPU and memory profile of yugajs in parse"
+    );
+    expect([...document.querySelectorAll("#links a")].map((link) => link.textContent)).toContain(
+      "profiles.json"
+    );
+
+    buttons[0]!.click();
+    const dialog = document.getElementById("flame") as HTMLDialogElement;
+    expect(dialog.hasAttribute("open")).toBe(true);
+    expect(document.getElementById("flame-total")?.textContent).toBe(
+      "10.0 µs of CPU time per call, sampled over 100 calls with inlining off."
+    );
+    const frames = () =>
+      [...document.querySelectorAll<HTMLElement>("#flame-graph .fr")].map((frame) =>
+        frame.getAttribute("aria-label")
+      );
+    expect(frames()[0]).toBe("yugajs: 100.0%, 10.0 µs per call");
+    expect(frames()[1]).toBe(
+      "bench/a.bench.ts:12 (your code): 90.0%, 9.00 µs per call, 1.00 µs in itself"
+    );
+    // NOTE: Frame labels are data, they stay text.
+    expect(document.querySelector("#flame-graph img")).toBeNull();
+    expect(frames()).toContain(`${XSS} (other packages): 20.0%, 2.00 µs per call`);
+
+    // Click to zoom: the frame and its ancestors fill the width.
+    const parse = document.querySelector<HTMLElement>(
+      '#flame-graph .fr[aria-label^="src/parse.ts"]'
+    )!;
+    parse.click();
+    expect(frames()).not.toContain("(garbage collector) (Node.js and V8): 10.0%, 1.00 µs per call");
+    expect(document.querySelector("#flame-graph .fr.focus")?.getAttribute("aria-label")).toMatch(
+      /^src\/parse\.ts:parse/
+    );
+
+    // The memory toggle and the other library.
+    document.querySelector<HTMLElement>('#flame-kinds [data-kind="memory"]')!.click();
+    expect(document.getElementById("flame-tip")?.textContent).toMatch(/^Hover or focus a frame/);
+    expect(document.getElementById("flame-total")?.textContent).toMatch(
+      /^64\.0 B allocated per call/
+    );
+    document.querySelector<HTMLElement>('#flame-tasks [data-task="other"]')!.click();
+    expect(document.getElementById("flame-total")?.textContent).toBe(
+      "other has no memory profile."
+    );
+    expect(document.querySelector('#flame-tasks [aria-pressed="true"]')?.textContent).toBe("other");
+  });
+
+  test("without profiles.json there are no profile buttons", () => {
+    const { document } = page({ meta: null, tests: null, benchmarks, sizes: null });
+    expect(document.querySelectorAll(".flame-open")).toHaveLength(0);
+    expect(document.querySelectorAll(".bars.profiled")).toHaveLength(0);
+  });
+
+  test("profiles that arrive after the page is drawn add their buttons then", () => {
+    const { document, view } = page({ meta: null, tests: null, benchmarks, sizes: null });
+    view.attachProfiles(profiles);
+    expect(document.querySelectorAll(".flame-open")).toHaveLength(2);
+    expect(document.querySelectorAll(".bars.profiled")).toHaveLength(1);
   });
 });

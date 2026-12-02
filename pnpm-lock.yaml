@@ -165,6 +165,10 @@ settings:
 importers:
 
   .:
+    dependencies:
+      tinybench:
+        specifier: ^6.2.5
+        version: 6.2.5
     devDependencies:
       '@changesets/cli':
         specifier: 3.0.3

@@ -1,11 +1,14 @@
 import { relative, sep } from "node:path";
 import type { TestBenchmark } from "vitest";
+import { frameTable, internFlame } from "./fold.js";
+import type { BenchmarkMeta, TestProfiles } from "./profile-meta.js";
 import {
   SCHEMA_VERSION,
   type Benchmark,
   type BenchmarkTest,
   type BenchmarksReport,
   type FileEntry,
+  type ProfilesReport,
   type State,
   type TestEntry,
   type TestsReport,
@@ -39,6 +42,10 @@ export interface CaseLike {
   result(): { readonly state: string; readonly errors?: ReadonlyArray<ErrorLike> | undefined };
   diagnostic(): { readonly duration: number } | undefined;
   benchmarks(): ReadonlyArray<TestBenchmark>;
+  /**
+   * The test's custom meta, where the profiler leaves its profiles.
+   */
+  meta?(): object;
 }
 
 /**
@@ -241,3 +248,87 @@ export const toBenchmarksReport = (
   ),
   unhandledErrors: unhandledErrors.map((error) => errorText(error, root)),
 });
+
+/**
+ * The profiles the profiler left on a test, if it ran the test.
+ */
+const profilesOf = (test: CaseLike): TestProfiles | undefined =>
+  (test.meta?.() as { vitestReport?: TestProfiles } | undefined)?.vitestReport;
+
+/**
+ * Whether a benchmark module ran in a profiling pass: its results are profiles, not timings.
+ */
+export const isProfiledModule = (module: ModuleLike): boolean =>
+  isBenchmarkModule(module) && [...module.children.allTests()].some((test) => !!profilesOf(test));
+
+/**
+ * A file's profiles, each benchmark with its own frame tables, as the reporter keeps them between
+ * runs in watch mode.
+ */
+export interface ProfiledFile {
+  path: string;
+  project: string;
+  settings: TestProfiles["settings"];
+  benchmarks: BenchmarkMeta[];
+}
+
+/**
+ * The profiled files of a run, merged into `earlier` like {@link toTestsReport}.
+ */
+export const profiledFiles = (
+  modules: ReadonlyArray<ModuleLike>,
+  root: string,
+  earlier: ReadonlyArray<ProfiledFile> = []
+): ProfiledFile[] => {
+  const run = modules.filter(isProfiledModule).flatMap((module): ProfiledFile[] => {
+    const tests = [...module.children.allTests()].map(profilesOf).filter((entry) => !!entry);
+    if (!tests[0]) return [];
+    return [
+      {
+        path: relative(root, module.moduleId).split(sep).join("/"),
+        project: module.project.name,
+        settings: tests[0].settings,
+        benchmarks: tests.flatMap((entry) => entry.benchmarks),
+      },
+    ];
+  });
+  const ran = new Set(run.map((file) => `${file.project}\0${file.path}`));
+  return [...earlier.filter((file) => !ran.has(`${file.project}\0${file.path}`)), ...run].toSorted(
+    (a, b) => a.path.localeCompare(b.path) || a.project.localeCompare(b.project)
+  );
+};
+
+/**
+ * Builds `profiles.json` from profiled files: one frame table for every flame graph.
+ */
+export const toProfilesReport = (
+  files: ReadonlyArray<ProfiledFile>,
+  date: Date = new Date()
+): ProfilesReport => {
+  const { frames, intern } = frameTable();
+  return {
+    schema: "vitest-report/profiles",
+    version: SCHEMA_VERSION,
+    date: date.toISOString(),
+    settings: files.at(-1)?.settings ?? {
+      time: 0,
+      interval: 0,
+      heapInterval: 0,
+      threshold: 0,
+      inlining: false,
+    },
+    frames,
+    files: files.map((file) => ({
+      path: file.path,
+      project: file.project,
+      benchmarks: file.benchmarks.map((benchmark) => ({
+        name: benchmark.name,
+        tasks: benchmark.tasks.map(({ name, cpu, memory }) => ({
+          name,
+          ...(cpu ? { cpu: internFlame(cpu, cpu.calls, intern) } : {}),
+          ...(memory ? { memory: internFlame(memory, memory.calls, intern) } : {}),
+        })),
+      })),
+    })),
+  };
+};

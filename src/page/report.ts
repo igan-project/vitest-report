@@ -2,10 +2,14 @@
 // It runs in the browser, so it uses nothing but the DOM.
 import type { PageConfig } from "../options.js";
 import type {
+  BenchmarkProfile,
   BenchmarkTask,
   BenchmarksReport,
   FileEntry,
+  Flame,
+  FrameGroup,
   Meta,
+  ProfilesReport,
   SizesReport,
   TestsReport,
 } from "../schema.js";
@@ -19,6 +23,7 @@ export interface ReportData {
   tests: TestsReport | null;
   benchmarks: BenchmarksReport | null;
   sizes: SizesReport | null;
+  profiles?: ProfilesReport | null;
 }
 
 export const escape = (value: unknown): string =>
@@ -115,8 +120,12 @@ const squarify = <T extends { value: number }>(
 /**
  * Renders the report into a document that has the page template's elements.
  */
-export const render = (doc: Document, data: ReportData): void => {
-  const { config, meta, tests, benchmarks, sizes } = data;
+export const render = (
+  doc: Document,
+  data: ReportData
+): { attachProfiles: (profiles: ProfilesReport) => void } => {
+  let attachProfiles: ((report: ProfilesReport) => void) | undefined;
+  const { config, meta, tests, benchmarks, sizes, profiles = null } = data;
   const win = doc.defaultView;
   const $ = (id: string) => doc.getElementById(id) as HTMLElement;
   const subject = config.subject;
@@ -251,8 +260,17 @@ export const render = (doc: Document, data: ReportData): void => {
   if (!benchmarks) {
     $("benchmarks").hidden = true;
   } else {
-    type Scenario = { title: string; area: string; tasks: BenchmarkTask[] };
+    type Scenario = {
+      title: string;
+      area: string;
+      tasks: BenchmarkTask[];
+      /**
+       * The file, project and name profiles are matched by.
+       */
+      key: string;
+    };
     const areas = new Map<string, Scenario[]>();
+    const scenarios: Scenario[] = [];
     const projects = new Set(benchmarks.files.map((file) => file.project)).size > 1;
     for (const file of benchmarks.files) {
       for (const test of file.tests) {
@@ -262,11 +280,14 @@ export const render = (doc: Document, data: ReportData): void => {
           const title = test.suites.length
             ? [...test.suites.slice(1), test.name].join(" › ")
             : benchmark.name.split(" > ").join(" › ");
-          areas.get(area)!.push({
+          const scenario = {
             title: title || benchmark.name,
             area,
             tasks: benchmark.tasks.toSorted((a, b) => b.hz - a.hz),
-          });
+            key: `${file.project}\0${file.path}\0${benchmark.name}`,
+          };
+          scenarios.push(scenario);
+          areas.get(area)!.push(scenario);
         }
       }
     }
@@ -306,7 +327,8 @@ export const render = (doc: Document, data: ReportData): void => {
     let compared = 0;
     let leads = 0;
 
-    const card = ({ title, area, tasks }: Scenario): string => {
+    const card = (scenario: Scenario): string => {
+      const { title, area, tasks } = scenario;
       const fastest = tasks[0]?.hz ?? 0;
       const own = subject === null ? undefined : tasks.find((task) => task.name === subject);
       const rival = tasks.find((task) => task !== own);
@@ -333,7 +355,7 @@ export const render = (doc: Document, data: ReportData): void => {
           const classes = [task === own ? "subject" : "", task.hz === fastest ? "best" : ""]
             .filter(Boolean)
             .join(" ");
-          return `<li${classes ? ` class="${classes}"` : ""}><span class="lib" title="${escape(task.name)}">${escape(
+          return `<li${classes ? ` class="${classes}"` : ""} data-task="${escape(task.name)}"><span class="lib" title="${escape(task.name)}">${escape(
             task.name
           )}</span><span class="bar"><i style="width: ${(share * 100).toFixed(1)}%"></i></span><span class="ops">${ops(
             task.hz
@@ -342,7 +364,7 @@ export const render = (doc: Document, data: ReportData): void => {
         .join("");
 
       const search = [title, ...tasks.map((task) => task.name)].join(" ").toLowerCase();
-      return `<article class="card" data-search="${escape(search)}" data-area-name="${escape(area.toLowerCase())}">
+      return `<article class="card" data-scenario="${scenarios.indexOf(scenario)}" data-search="${escape(search)}" data-area-name="${escape(area.toLowerCase())}">
           <h4>${escape(title)}</h4>${ratio}<ol class="bars" aria-label="Operations per second">${rows}</ol>
         </article>`;
     };
@@ -410,6 +432,71 @@ export const render = (doc: Document, data: ReportData): void => {
       }
       $("bench-body").append(...matching, ...rest);
     });
+
+    // NOTE: Profiles come after the page is drawn (`profiles.json` is the largest file), each
+    // profiled row gets a button that opens its flame graph. They match benchmarks by file, project
+    // and name, in order when a name repeats.
+    attachProfiles = (report) => {
+      const lists = new Map<string, BenchmarkProfile[]>();
+      for (const file of report.files)
+        for (const benchmark of file.benchmarks) {
+          const key = `${file.project}\0${file.path}\0${benchmark.name}`;
+          if (!lists.has(key)) lists.set(key, []);
+          lists.get(key)!.push(benchmark);
+        }
+      const matched = new Map<number, BenchmarkProfile>();
+      scenarios.forEach((scenario, index) => {
+        const profile = lists.get(scenario.key)?.shift();
+        if (!profile) return;
+        const profiled = new Set(
+          profile.tasks.filter((task) => task.cpu || task.memory).map((task) => task.name)
+        );
+        const article = doc.querySelector(`.card[data-scenario="${index}"]`);
+        if (!profiled.size || !article) return;
+        matched.set(index, profile);
+        article.querySelector(".bars")?.classList.add("profiled");
+        for (const row of article.querySelectorAll<HTMLElement>(".bars li")) {
+          const task = row.dataset["task"] ?? "";
+          if (!profiled.has(task)) {
+            row.append(doc.createElement("span"));
+            continue;
+          }
+          const button = doc.createElement("button");
+          button.type = "button";
+          button.className = "flame-open";
+          button.title = "Profile";
+          button.setAttribute(
+            "aria-label",
+            `CPU and memory profile of ${task} in ${scenario.title}`
+          );
+          button.innerHTML = FLAME_ICON;
+          row.append(button);
+        }
+      });
+      if (!matched.size) return;
+      const link = doc.createElement("a");
+      link.href = "./profiles.json";
+      link.textContent = "profiles.json";
+      const nav = $("links");
+      const source = config.repository
+        ? [...nav.querySelectorAll("a")].find((item) => item.textContent === "Source")
+        : undefined;
+      nav.insertBefore(link, source ?? null);
+
+      const show = profileViewer(doc, report, subject);
+      $("bench-body").addEventListener("click", (event) => {
+        const button = (event.target as HTMLElement).closest<HTMLElement>(".flame-open");
+        const index = Number(button?.closest<HTMLElement>(".card")?.dataset["scenario"]);
+        const profile = matched.get(index);
+        if (button && profile)
+          show(
+            scenarios[index]!.title,
+            profile,
+            button.closest<HTMLElement>("li")?.dataset["task"] ?? "",
+            button
+          );
+      });
+    };
   }
 
   // Bundle size
@@ -520,6 +607,269 @@ export const render = (doc: Document, data: ReportData): void => {
   }</p>`;
 
   $("verdict").innerHTML = verdict.join(" ") || "No results were published for this run.";
+
+  if (profiles) attachProfiles?.(profiles);
+  return { attachProfiles: (report) => attachProfiles?.(report) };
+};
+
+const FLAME_ICON = `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1" y="2" width="14" height="3" rx="1"/><rect x="1" y="6.5" width="9" height="3" rx="1"/><rect x="11" y="6.5" width="4" height="3" rx="1"/><rect x="2.5" y="11" width="5" height="3" rx="1"/></svg>`;
+
+const GROUP_NAMES: Record<FrameGroup, string> = {
+  own: "your code",
+  dependency: "other packages",
+  runner: "Vitest and tinybench",
+  node: "Node.js and V8",
+};
+
+const HINT =
+  "Hover or focus a frame for its share and time per call. Click to zoom in, click it again to zoom out.";
+
+const microseconds = (value: number): string =>
+  value >= 1000
+    ? `${(value / 1000).toPrecision(3)} ms`
+    : value >= 1
+      ? `${value.toPrecision(3)} µs`
+      : `${(value * 1000).toPrecision(3)} ns`;
+const bytes = (value: number): string =>
+  value >= 1e6
+    ? `${(value / 1e6).toPrecision(3)} MB`
+    : value >= 1000
+      ? `${(value / 1000).toPrecision(3)} kB`
+      : `${value.toPrecision(3)} B`;
+
+/**
+ * One of three shades for a frame, the same for the same label everywhere.
+ */
+const hash = (text: string): number => {
+  let value = 0;
+  for (const char of text) value = (value * 31 + char.charCodeAt(0)) | 0;
+  return Math.abs(value) % 3;
+};
+
+/**
+ * The tooltip text of the frame an event is on.
+ */
+const tipOf = (target: EventTarget | null): string | undefined =>
+  (target as HTMLElement | null)?.closest?.<HTMLElement>(".fr")?.getAttribute("aria-label") ??
+  undefined;
+
+interface FlameNode {
+  label: string;
+  group: FrameGroup;
+  value: number;
+  self: number;
+  depth: number;
+  parent: FlameNode | null;
+  children: Map<number, FlameNode>;
+}
+
+/**
+ * Builds the tree of a folded profile, the benchmark function's name at its root.
+ */
+export const flameTree = (
+  flame: Flame,
+  frames: ProfilesReport["frames"],
+  name: string
+): FlameNode => {
+  const root: FlameNode = {
+    label: name,
+    group: "own",
+    value: 0,
+    self: 0,
+    depth: 0,
+    parent: null,
+    children: new Map(),
+  };
+  for (const [stack, weight] of flame.stacks) {
+    let at = root;
+    at.value += weight;
+    for (const index of stack.split(";").map(Number)) {
+      let next = at.children.get(index);
+      if (!next) {
+        const [label, group] = frames[index] ?? ["(unknown)", "node"];
+        next = {
+          label,
+          group,
+          value: 0,
+          self: 0,
+          depth: at.depth + 1,
+          parent: at,
+          children: new Map(),
+        };
+        at.children.set(index, next);
+      }
+      next.value += weight;
+      at = next;
+    }
+    at.self += weight;
+  }
+  return root;
+};
+
+/**
+ * Sets up the profile dialog: an icicle graph of one benchmark function, CPU or memory, with the
+ * other profiled functions of the benchmark a click away. Returns the function that opens it.
+ */
+const profileViewer = (doc: Document, profiles: ProfilesReport, subject: string | null) => {
+  const $ = (id: string) => doc.getElementById(id) as HTMLElement;
+  const dialog = $("flame") as HTMLDialogElement;
+  const graph = $("flame-graph");
+  const hover = $("flame-hover");
+  const ROW = 22;
+  let state: {
+    title: string;
+    profile: BenchmarkProfile;
+    task: string;
+    kind: "cpu" | "memory";
+    focus: FlameNode | null;
+    root: FlameNode | null;
+  } | null = null;
+  let nodes: FlameNode[] = [];
+  let returnTo: HTMLElement | null = null;
+
+  const groupOf = (node: FlameNode): FrameGroup =>
+    node.group === "dependency" && subject && node.label.startsWith(`${subject}/`)
+      ? "own"
+      : node.group;
+
+  const draw = () => {
+    if (!state) return;
+    const { profile, task, kind } = state;
+    const entry = profile.tasks.find((item) => item.name === task);
+    const flame = entry?.[kind];
+    $("flame-title").textContent = state.title;
+    $("flame-tasks").innerHTML = profile.tasks
+      .filter((item) => item.cpu || item.memory)
+      .map(
+        (item) =>
+          `<button type="button" data-task="${escape(item.name)}" aria-pressed="${item.name === task}">${escape(item.name)}</button>`
+      )
+      .join("");
+    for (const button of $("flame-kinds").querySelectorAll<HTMLElement>("button"))
+      button.setAttribute("aria-pressed", String(button.dataset["kind"] === kind));
+    if (!flame || !flame.stacks.length) {
+      $("flame-total").textContent = !flame
+        ? `${task} has no ${kind === "cpu" ? "CPU" : "memory"} profile.`
+        : kind === "memory"
+          ? `${task} allocated nothing the sampler caught.`
+          : `${task} spent no time the sampler caught outside the runner.`;
+      graph.innerHTML = "";
+      graph.style.height = "0px";
+      nodes = [];
+      return;
+    }
+    const root = (state.root ??= flameTree(flame, profiles.frames, task));
+    const perCall = (value: number) =>
+      kind === "cpu" ? microseconds(value / flame.calls) : bytes(value / flame.calls);
+    $("flame-total").innerHTML = `<b>${escape(perCall(root.value))}</b> ${
+      kind === "cpu" ? "of CPU time" : "allocated"
+    } per call, sampled over ${flame.calls.toLocaleString("en")} calls${
+      kind === "cpu" && !profiles.settings.inlining ? " with inlining off" : ""
+    }.`;
+
+    const focus = state.focus ?? root;
+    nodes = [];
+    const width = graph.clientWidth || 800;
+    let html = "";
+    let depth = 0;
+    const box = (node: FlameNode, x: number, w: number) => {
+      const index = nodes.push(node) - 1;
+      depth = Math.max(depth, node.depth);
+      const share = root.value ? (node.value / root.value) * 100 : 0;
+      const name = node === root ? node.label : `${node.label} (${GROUP_NAMES[groupOf(node)]})`;
+      const tip = `${name}: ${share.toFixed(1)}%, ${perCall(node.value)} per call${
+        node.children.size && node.self ? `, ${perCall(node.self)} in itself` : ""
+      }`;
+      html += `<button type="button" class="fr ${node === root ? "root" : `${groupOf(node)} h${hash(node.label)}`}${
+        node === focus && node !== root ? " focus" : ""
+      }" data-node="${index}" aria-label="${escape(tip)}" style="left:${x.toFixed(1)}px;top:${node.depth * ROW}px;width:${Math.max(w - 1, 1).toFixed(1)}px">${
+        w > 36 ? escape(node.label) : ""
+      }</button>`;
+    };
+    for (let at: FlameNode | null = focus.parent; at; at = at.parent) box(at, 0, width);
+    const layout = (node: FlameNode, x: number, w: number) => {
+      box(node, x, w);
+      let left = x;
+      for (const child of [...node.children.values()].toSorted((a, b) => b.value - a.value)) {
+        const cw = node.value ? (child.value / node.value) * w : 0;
+        if (cw >= 2) layout(child, left, cw);
+        left += cw;
+      }
+    };
+    layout(focus, 0, width);
+    graph.innerHTML = html;
+    graph.style.height = `${(depth + 1) * ROW}px`;
+    state.focus = focus;
+  };
+
+  graph.addEventListener("pointermove", (event) => {
+    const tip = tipOf(event.target);
+    if (!tip) {
+      hover.hidden = true;
+      return;
+    }
+    hover.textContent = tip;
+    hover.hidden = false;
+    const box = dialog.getBoundingClientRect();
+    const x = Math.min(event.clientX - box.left + 14, box.width - hover.offsetWidth - 8);
+    hover.style.left = `${Math.max(x, 8)}px`;
+    hover.style.top = `${event.clientY - box.top + dialog.scrollTop + 18}px`;
+  });
+  graph.addEventListener("pointerleave", () => (hover.hidden = true));
+  graph.addEventListener("focusin", (event) => {
+    $("flame-tip").textContent = tipOf(event.target) ?? "";
+  });
+  graph.addEventListener("click", (event) => {
+    const button = (event.target as HTMLElement).closest<HTMLElement>(".fr");
+    const node = button && nodes[Number(button.dataset["node"])];
+    if (!node || !state) return;
+    // NOTE: Clicking the zoomed frame again zooms back out one level.
+    state.focus = node === state.focus ? node.parent : node;
+    $("flame-tip").textContent = tipOf(button) ?? "";
+    draw();
+    graph.querySelector<HTMLElement>(`.fr[data-node="${nodes.indexOf(node)}"]`)?.focus();
+  });
+  $("flame-tasks").addEventListener("click", (event) => {
+    const task = (event.target as HTMLElement).closest<HTMLElement>("button")?.dataset["task"];
+    if (task !== undefined && state) {
+      state.task = task;
+      state.focus = null;
+      state.root = null;
+      $("flame-tip").textContent = HINT;
+      draw();
+    }
+  });
+  $("flame-kinds").addEventListener("click", (event) => {
+    const kind = (event.target as HTMLElement).closest<HTMLElement>("button")?.dataset["kind"];
+    if ((kind === "cpu" || kind === "memory") && state) {
+      state.kind = kind;
+      state.focus = null;
+      state.root = null;
+      $("flame-tip").textContent = HINT;
+      draw();
+    }
+  });
+  $("flame-close").addEventListener("click", () => dialog.close?.());
+  dialog.addEventListener("close", () => {
+    hover.hidden = true;
+    returnTo?.focus();
+  });
+  // NOTE: A click on the backdrop (the dialog itself, outside its content) closes it.
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) dialog.close?.();
+  });
+  const win = doc.defaultView;
+  if (win && "ResizeObserver" in win) new win.ResizeObserver(() => draw()).observe(graph);
+
+  return (title: string, profile: BenchmarkProfile, task: string, from: HTMLElement) => {
+    const kind = state?.kind ?? "cpu";
+    state = { title, profile, task, kind, focus: null, root: null };
+    returnTo = from;
+    $("flame-tip").textContent = HINT;
+    if (typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
+    else dialog.setAttribute("open", "");
+    draw();
+  };
 };
 
 const load = async <T>(path: string): Promise<T | null> => {
@@ -536,13 +886,16 @@ const load = async <T>(path: string): Promise<T | null> => {
  */
 export const start = async (doc: Document = document): Promise<void> => {
   const config = JSON.parse(doc.getElementById("report-config")?.textContent ?? "{}") as PageConfig;
+  const profiles = load<ProfilesReport>("./profiles.json");
   const [meta, tests, benchmarks, sizes] = await Promise.all([
     load<Meta>("./meta.json"),
     load<TestsReport>("./tests.json"),
     load<BenchmarksReport>("./benchmarks.json"),
     load<SizesReport>("./sizes.json"),
   ]);
-  render(doc, { config, meta, tests, benchmarks, sizes });
+  const view = render(doc, { config, meta, tests, benchmarks, sizes });
+  const report = await profiles;
+  if (report?.schema === "vitest-report/profiles") view.attachProfiles(report);
 };
 
 if (typeof document !== "undefined" && document.getElementById("report-config")) await start();

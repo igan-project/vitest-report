@@ -3,6 +3,9 @@ import type { TestBenchmark } from "vitest";
 import {
   benchmarkEntry,
   errorText,
+  isProfiledModule,
+  profiledFiles,
+  toProfilesReport,
   toBenchmarksReport,
   toTestsReport,
   type CaseLike,
@@ -299,5 +302,100 @@ describe("toBenchmarksReport", () => {
 
   test("benchmarkEntry maps a single benchmark", () => {
     expect(benchmarkEntry(benchmark).tasks.map((entry) => entry.name)).toEqual(["mine", "theirs"]);
+  });
+});
+
+const flame = (
+  calls: number,
+  frames: [string, "own" | "dependency"][],
+  stacks: [string, number][]
+) => ({ calls, frames, stacks });
+
+describe("profiles", () => {
+  const settings = {
+    time: 100,
+    interval: 100,
+    heapInterval: 4096,
+    threshold: 0.005,
+    inlining: false,
+  };
+  const profiledCase = (name: string, benchmarks: unknown[]): CaseLike => ({
+    ...testCase(name, "passed", { type: "module" }),
+    meta: () => ({ vitestReport: { settings, benchmarks } }),
+  });
+  const profiled = testModule(
+    "bench/a.bench.ts",
+    [
+      profiledCase("parse", [
+        {
+          name: "parse",
+          tasks: [
+            {
+              name: "yugajs",
+              cpu: flame(10, [["src/parse.ts:parse", "own"]], [["0", 50]]),
+              memory: flame(5, [["src/parse.ts:parse", "own"]], [["0", 640]]),
+            },
+            {
+              name: "dayjs",
+              cpu: flame(10, [["dayjs/index.js:parse", "dependency"]], [["0", 90]]),
+            },
+          ],
+        },
+      ]),
+    ],
+    { bench: true }
+  );
+  const measured = testModule("bench/b.bench.ts", [testCase("x", "passed", { type: "module" })], {
+    bench: true,
+  });
+
+  test("a module is profiled when the profiler left profiles on a test", () => {
+    expect(isProfiledModule(profiled)).toBe(true);
+    expect(isProfiledModule(measured)).toBe(false);
+  });
+
+  test("profiles.json has the schema, the settings and one frame table", () => {
+    const report = toProfilesReport(
+      profiledFiles([profiled, measured], ROOT),
+      new Date("2026-01-02T03:04:05Z")
+    );
+    expect(report).toEqual({
+      schema: "vitest-report/profiles",
+      version: 1,
+      date: "2026-01-02T03:04:05.000Z",
+      settings,
+      frames: [
+        ["src/parse.ts:parse", "own"],
+        ["dayjs/index.js:parse", "dependency"],
+      ],
+      files: [
+        {
+          path: "bench/a.bench.ts",
+          project: "",
+          benchmarks: [
+            {
+              name: "parse",
+              tasks: [
+                {
+                  name: "yugajs",
+                  cpu: { calls: 10, stacks: [["0", 50]] },
+                  memory: { calls: 5, stacks: [["0", 640]] },
+                },
+                { name: "dayjs", cpu: { calls: 10, stacks: [["1", 90]] } },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  test("a rerun replaces its files and keeps the others", () => {
+    const earlier = profiledFiles([profiled], ROOT);
+    const other = testModule("bench/c.bench.ts", [profiledCase("c", [])], { bench: true });
+    expect(profiledFiles([other], ROOT, earlier).map((file) => file.path)).toEqual([
+      "bench/a.bench.ts",
+      "bench/c.bench.ts",
+    ]);
   });
 });

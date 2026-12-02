@@ -2,8 +2,17 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import type { Reporter, SerializedError, TestModule, Vitest } from "vitest/node";
-import { isBenchmarkModule, toBenchmarksReport, toTestsReport } from "./map.js";
+import {
+  isBenchmarkModule,
+  isProfiledModule,
+  profiledFiles,
+  toBenchmarksReport,
+  toProfilesReport,
+  toTestsReport,
+  type ProfiledFile,
+} from "./map.js";
 import { collectMeta } from "./meta.js";
+import { profilingEnv } from "./profile.js";
 import { resolveOptions, type VitestReportOptions } from "./options.js";
 import type { BenchmarkTest, FileEntry, Meta } from "./schema.js";
 import { writeSite } from "./site.js";
@@ -26,9 +35,14 @@ export class VitestReportReporter implements Reporter {
    * The files of every run so far in this process. In watch mode a rerun only reports the files it
    * reran, so the others come from here.
    */
-  private known: { tests: FileEntry[]; benchmarks: FileEntry<BenchmarkTest>[] } = {
+  private known: {
+    tests: FileEntry[];
+    benchmarks: FileEntry<BenchmarkTest>[];
+    profiles: ProfiledFile[];
+  } = {
     tests: [],
     benchmarks: [],
+    profiles: [],
   };
 
   constructor(options: VitestReportOptions = {}) {
@@ -62,13 +76,20 @@ export class VitestReportReporter implements Reporter {
     const root = this.vitest?.config.root ?? process.cwd();
     const resolved = resolveOptions(this.options, root);
     const date = new Date();
-    const exists = (file: FileEntry) => existsSync(resolve(root, file.path));
+    const exists = (file: { path: string }) => existsSync(resolve(root, file.path));
 
     // NOTE: A run can hold both kinds: `vitest run` also runs benchmark projects when
     // `benchmark.enabled` is set. Each kind only writes its file when the run had modules of it,
     // so a test run and a bench run into the same folder build one page. The data files go first,
     // so nothing that goes wrong with the page's own files can lose them.
-    const kinds: ("tests" | "benchmarks")[] = [];
+    // NOTE: A profiling pass (the `benchmarkProfiler()` provider) doesn't measure: it only writes
+    // `profiles.json` and the measured `benchmarks.json` stays as it is, even for its benchmark files
+    // that failed to load.
+    const kinds: ("tests" | "benchmarks" | "profiles")[] = [];
+    const profiling = profilingEnv() || testModules.some(isProfiledModule);
+    const measured = profiling
+      ? testModules.filter((module) => !isBenchmarkModule(module))
+      : testModules;
     await mkdir(resolved.outDir, { recursive: true });
     if (testModules.some((module) => !isBenchmarkModule(module))) {
       kinds.push("tests");
@@ -77,12 +98,21 @@ export class VitestReportReporter implements Reporter {
       this.known.tests = report.files;
       await writeFile(join(resolved.outDir, "tests.json"), JSON.stringify(report));
     }
-    if (testModules.some(isBenchmarkModule)) {
+    if (measured.some(isBenchmarkModule)) {
       kinds.push("benchmarks");
       const earlier = this.known.benchmarks.filter(exists);
-      const report = toBenchmarksReport(testModules, root, unhandledErrors, date, earlier);
+      const report = toBenchmarksReport(measured, root, unhandledErrors, date, earlier);
       this.known.benchmarks = report.files;
       await writeFile(join(resolved.outDir, "benchmarks.json"), JSON.stringify(report));
+    }
+    if (testModules.some(isProfiledModule)) {
+      kinds.push("profiles");
+      const earlier = this.known.profiles.filter(exists);
+      this.known.profiles = profiledFiles(testModules, root, earlier);
+      await writeFile(
+        join(resolved.outDir, "profiles.json"),
+        JSON.stringify(toProfilesReport(this.known.profiles, date))
+      );
     }
 
     const metaPath = join(resolved.outDir, "meta.json");

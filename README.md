@@ -6,6 +6,7 @@ A [Vitest](https://vitest.dev) reporter that turns your test results, benchmarks
 - **Tests:** one square per test, one strip per file, with every failure listed underneath, including files that fail to load, hooks that throw and unhandled errors.
 - **Bundle size:** a squarified treemap of the minified bundle, every byte traced through the source map to the file and declaration that produced it. It sits beside the tests on wide screens.
 - **Benchmarks:** one card per scenario, one section per top-level `describe`. Each card ranks the libraries with bars relative to the fastest, highlights yours, and says how much faster or slower it is than the fastest other one. Benchmarks that throw are listed at the top, with errors outside benchmarks counted apart ("1 benchmark failed, 2 errors outside benchmarks"). Filtering moves matches to the front and grays out the rest; it never hides anything. Without benchmark results the section isn't shown.
+- **Profiles:** with a profiling pass, every benchmark row gets a button that opens a CPU flame graph and an allocation flame graph of that function, to see why one library's case is slower than another's. Hover a frame for its share and time (or bytes) per call, click to zoom, switch between CPU and memory and between the libraries of the scenario.
 
 The page is a single HTML file and a small script with no dependencies (fonts come from Google Fonts). It follows light and dark mode and works on phones. igan's theme is the default, and every color, the logo, the links and the copy can be changed.
 
@@ -50,6 +51,46 @@ test("parse", async ({ bench }) => {
 ```
 
 The reporter never fails the run: a missing `sizes` file is a warning, and other write errors are logged. In watch mode the report keeps every file the session has run.
+
+### Profiles
+
+Profiling is a separate, opt-in pass: the sampling profiler skews timings, so it runs instead of measuring, never during it. Set the profiler as the benchmark provider; it's off unless `VITEST_REPORT_PROFILE` is set, so Vitest measures with its own provider otherwise:
+
+```ts
+// vitest.config.ts
+import { defineConfig } from "vitest/config";
+import { benchmarkProfiler, vitestReport } from "@igan/vitest-report";
+
+export default defineConfig({
+  test: {
+    reporters: ["default", vitestReport()],
+    benchmark: { provider: benchmarkProfiler() },
+  },
+});
+```
+
+```sh
+vitest bench --run                          # measures: benchmarks.json
+VITEST_REPORT_PROFILE=1 vitest bench --run  # profiles: profiles.json, benchmarks.json stays
+```
+
+For every `bench()` function, the profiler finds how many calls fill the profiling time (100 ms by default), then profiles that many calls with V8's CPU profiler and as many again (half) with its sampling heap profiler, through `node:inspector`. Each profile is folded into stacks, cut below the runner (every stack starts at the benchmark function), labeled `file:function` and grouped into your code, other packages, Vitest and tinybench, and Node.js and V8; frames under 0.5% fold into their parent. The page shows the time or the bytes per call.
+
+- **Inlining is off while profiling** (`--no-turbo-inlining --no-maglev-inlining`): V8 doesn't show inlined functions in profiles, and small functions almost always are, so a benchmark would show as one frame. Every call is a frame of its own instead, which adds call overhead to the profile but not to `benchmarks.json`. `inlining: true` profiles the optimized code as is.
+- **Names come from source maps.** Vitest's module graph has the maps of the modules it transforms; files that load natively use their `sourceMappingURL` comment or `<file>.map`. A minified bundle without a map shows its minified names (class methods keep theirs), so build the bundle with source maps for the profiling pass, e.g. `tsdown --sourcemap`.
+- Builtins that V8 runs inside the calling function (most of `Array.prototype`, `Intl`, `Date`) count as that function's own time in CPU profiles; allocation profiles do show them.
+- Async functions are profiled, but time after an `await` shows under the microtask queue rather than under the function.
+- `beforeEach` and `afterEach` hooks run around each call and show up beside the function.
+- Node.js only: in browser mode the provider measures like Vitest's own and profiles nothing.
+
+| Option      | Environment variable               | Default | Description                                                                |
+| ----------- | ---------------------------------- | ------- | -------------------------------------------------------------------------- |
+| `enabled`   | `VITEST_REPORT_PROFILE`            | off     | Profile this run.                                                          |
+| `time`      | `VITEST_REPORT_PROFILE_TIME`       | `100`   | The CPU profiling time per function in milliseconds, allocations get half. |
+| `threshold` | `VITEST_REPORT_PROFILE_THRESHOLD`  | `0.005` | Frames below this share of a profile fold into their parent.               |
+| `inlining`  | `VITEST_REPORT_PROFILE_INLINING=1` | `false` | Let V8 inline functions while profiling.                                   |
+
+`benchmarkProfiler()` returns the provider's path when profiling is on and `undefined` otherwise. Its options go to the profiler through the environment variables. A profiling run never writes `benchmarks.json`; its benchmarks still fail when they throw, and a function that throws while profiled just has no profile.
 
 ### How a run is classified
 
@@ -129,6 +170,10 @@ jobs:
       - run: pnpm install
       - run: pnpm vitest run || true # publish failures too
       - run: pnpm vitest bench || true
+      # Optional: flame graphs, with `benchmark.provider: benchmarkProfiler()` in the config
+      - run: pnpm vitest bench || true
+        env:
+          VITEST_REPORT_PROFILE: 1
       - uses: actions/upload-pages-artifact@v3
         with:
           path: vitest-report
@@ -139,7 +184,7 @@ The commit and branch come from the CI's environment variables (GitHub Actions, 
 
 ## Data
 
-The page reads four JSON files next to it. Their types are exported from `@igan/vitest-report` (and `@igan/vitest-report/schema`). Each has a `schema` name and a `version` (now `1`); the version changes only when a field is removed or changes meaning.
+The page reads five JSON files next to it. Their types are exported from `@igan/vitest-report` (and `@igan/vitest-report/schema`). Each has a `schema` name and a `version` (now `1`); the version changes only when a field is removed or changes meaning.
 
 ```ts
 // tests.json
@@ -199,6 +244,35 @@ interface SizesReport {
   files: [file: string, items: [label: string, bytes: number][]][]; // largest first
 }
 
+// profiles.json: from a profiling pass, read after the page is drawn
+interface ProfilesReport {
+  schema: "vitest-report/profiles";
+  version: 1;
+  date: string;
+  settings: {
+    time: number;
+    interval: number;
+    heapInterval: number;
+    threshold: number;
+    inlining: boolean;
+  };
+  frames: [label: string, group: "own" | "dependency" | "runner" | "node"][]; // "src/format.ts:Yuga.format"
+  files: {
+    path: string;
+    project: string;
+    benchmarks: {
+      name: string; // as in benchmarks.json, which it's matched to by file, project and name
+      tasks: {
+        name: string; // the bench() name
+        // Folded stacks: ";"-separated indexes into frames, root (the function) first, with the
+        // frame's own weight: microseconds of CPU time or bytes allocated, over `calls` calls.
+        cpu?: { calls: number; stacks: [stack: string, weight: number][] };
+        memory?: { calls: number; stacks: [stack: string, weight: number][] };
+      }[];
+    }[];
+  }[];
+}
+
 // meta.json
 interface Meta {
   schema: "vitest-report/meta";
@@ -206,7 +280,7 @@ interface Meta {
   sha?: string;
   branch?: string;
   date: string; // the last run
-  runs: { tests?: string; benchmarks?: string }; // when each file was written
+  runs: { tests?: string; benchmarks?: string; profiles?: string }; // when each file was written
   node: string;
   vitest: string;
 }
