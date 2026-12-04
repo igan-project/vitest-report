@@ -10,7 +10,11 @@ A [Vitest](https://vitest.dev) reporter that turns your test results, benchmarks
 
 The page is a single HTML file and a small script with no dependencies (fonts come from Google Fonts). It follows light and dark mode and works on phones. igan's theme is the default, and every color, the logo, the links and the copy can be changed.
 
-> Screenshot: _add one once the first report is published, e.g. `docs/screenshot.png`._
+[![yugajs's report: the headline, the tests and the bundle size treemap](docs/screenshot.png)](https://vitest.igan.dev/yuga/)
+
+[yugajs's report](https://vitest.igan.dev/yuga/), published from its CI. Each benchmark row opens the CPU and memory flame graphs of its function:
+
+![A flame graph of yugajs's isSame by unit, with library, CPU and memory switches](docs/flame-graph.png)
 
 ## Install
 
