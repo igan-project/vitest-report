@@ -70,51 +70,11 @@ jobs:
           command: |
             pnpm tsdown --sourcemap -d .size
             node dist/cli.js size .size/index.js --out site
-      # NOTE: The project's write-access deploy key (Project Settings → SSH Keys), not the read-only
-      # checkout key CircleCI adds to the repository.
-      - add_ssh_keys:
-          fingerprints:
-            - "SHA256:9mMxK/o44d8q02ClqxGWWESeDAwyQZLC4s1hqshpSic"
       - run:
-          name: Deploy GitHub Pages 🚀
-          command: |
-            # NOTE: ssh offers the checkout key first and GitHub rejects the push, so git only uses the
-            # deploy key, found by its public key.
-            deploy_key="AAAAC3NzaC1lZDI1NTE5AAAAIKFb0D7nL5BbIXzH7tbZupUTUBgOjwyEzWKHXyQGcO4M"
-            key_file=""
-            for file in ~/.ssh/id_*; do
-              case "${file}" in *.pub) continue ;; esac
-              if ssh-keygen -y -f "${file}" 2> /dev/null | grep -q "${deploy_key}"; then key_file="${file}"; fi
-            done
-            if [ -z "${key_file}" ]; then
-              echo "The deploy key isn't in Project Settings → SSH Keys." >&2
-              exit 1
-            fi
-            export GIT_SSH_COMMAND="ssh -i ${key_file} -o IdentitiesOnly=yes"
-            touch site/.nojekyll
-            # NOTE: Build on top of the existing branch so the push is a fast-forward, never a force.
-            # `ls-remote --exit-code` exits 2 only when the branch is missing, anything else is a real failure.
-            status=0
-            git ls-remote --exit-code --heads "${CIRCLE_REPOSITORY_URL}" gh-pages > /dev/null || status=$?
-            if [ "${status}" -eq 0 ]; then
-              git clone -q --depth 1 --branch gh-pages "${CIRCLE_REPOSITORY_URL}" gh-pages
-            elif [ "${status}" -eq 2 ]; then
-              git init -q -b gh-pages gh-pages
-            else
-              exit "${status}"
-            fi
-            find gh-pages -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-            cp -R site/. gh-pages/
-            cd gh-pages
-            git config user.name "CircleCI"
-            git config user.email "circleci@users.noreply.github.com"
-            git add -A
-            if git diff --cached --quiet; then
-              echo "Report unchanged, nothing to deploy."
-              exit 0
-            fi
-            git commit -qm "chore: report for ${CIRCLE_SHA1} [skip ci]"
-            git push -q "${CIRCLE_REPOSITORY_URL}" gh-pages
+          name: Publish Report 🚀
+          # NOTE: To the `igan-reports` R2 bucket, served at https://vitest.igan.dev/vitest-report/ by
+          # atmospherics' `igan-reports` Worker. The credentials come from the `igan-reports` context.
+          command: .circleci/upload-reports.sh vitest-report "${CIRCLE_SHA1}" site --latest
 
 workflows:
   ci:
@@ -125,6 +85,7 @@ workflows:
           requires:
             - build
       - pages:
+          context: igan-reports
           requires:
             - test
           filters:
