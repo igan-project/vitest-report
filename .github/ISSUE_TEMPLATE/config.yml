@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question
+    url: https://github.com/igan-project/yuga/discussions/categories/q-a
+    about: Questions about igan's packages, the reporter included, are answered in yugajs's Discussions.
+  - name: Security vulnerability
+    url: https://github.com/igan-project/vitest-report/security/advisories/new
+    about: Report it privately, never in a public issue.
+  - name: Example report
+    url: https://vitest.igan.dev/yuga/
+    about: yugajs's published report, with tests, benchmarks, flame graphs and the bundle size.

@@ -1,0 +1,16 @@
+name: Feature
+description: A new option, section or chart for the report.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you want to see or configure
+      description: The use case, and what you do today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: Optional. An option name, a sketch of the section, or a project that does it.

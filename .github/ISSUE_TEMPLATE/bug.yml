@@ -1,0 +1,42 @@
+name: Bug
+description: The reporter writes wrong data, fails a run, or the page renders wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Questions go to [Discussions](https://github.com/igan-project/yuga/discussions/categories/q-a), and security issues to a [private report](https://github.com/igan-project/vitest-report/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you expected and what you got. For the page, a screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration
+      description: The `vitestReport(…)` options, the `benchmarkProfiler()` setup if you profile, and the command you run.
+      render: ts
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Report files or logs
+      description: Optional. The relevant part of `tests.json`, `benchmarks.json`, `sizes.json` or `profiles.json`, or Vitest's output.
+      render: json
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      placeholder: "@igan/vitest-report 0.2.0, Vitest 5.1.2, Node.js 26.13"
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser
+      description: Only for page problems.
+      placeholder: "Safari 19, dark mode, phone width"
