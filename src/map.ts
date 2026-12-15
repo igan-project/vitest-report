@@ -156,16 +156,17 @@ const fileEntry = <Test extends TestEntry>(
   tests: [...module.children.allTests()].map((entry) => test(entry, root)),
 });
 
-const byPath = (a: FileEntry, b: FileEntry): number =>
+type Keyed = { readonly path: string; readonly project: string };
+const byPath = (a: Keyed, b: Keyed): number =>
   a.path.localeCompare(b.path) || a.project.localeCompare(b.project);
-const fileKey = (file: FileEntry): string => `${file.project}\0${file.path}`;
+const fileKey = (file: Keyed): string => `${file.project}\0${file.path}`;
 
 /**
  * A run's files merged into the files of earlier runs: in watch mode a rerun only has the files it
  * reran, so the earlier entries of every other file are kept. Files are matched by path and
  * project; the caller leaves out earlier files that no longer exist.
  */
-const mergeFiles = <Entry extends FileEntry>(
+export const mergeFiles = <Entry extends Keyed>(
   earlier: ReadonlyArray<Entry>,
   run: Entry[]
 ): Entry[] => {
@@ -292,10 +293,7 @@ export const profiledFiles = (
       },
     ];
   });
-  const ran = new Set(run.map((file) => `${file.project}\0${file.path}`));
-  return [...earlier.filter((file) => !ran.has(`${file.project}\0${file.path}`)), ...run].toSorted(
-    (a, b) => a.path.localeCompare(b.path) || a.project.localeCompare(b.project)
-  );
+  return mergeFiles(earlier, run);
 };
 
 /**

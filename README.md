@@ -35,6 +35,14 @@ npx vitest-report open
 
 On the page, the test files are grouped into collapsible folders by their relative paths, and each benchmark section is collapsible too. Everything starts collapsed, except a folder with a failing test or a file that failed to load, so a failure is never hidden. Typing in the benchmark search (library or benchmark names, case-insensitive) opens the matching sections and hides the rest.
 
+Reports made on several machines (CI shards) merge into one folder, with its page:
+
+```sh
+npx vitest-report merge site shard-0 shard-1 --out site
+```
+
+A later folder wins where two have the same file (same project and path), and `--out` may be one of the folders. `tests.json`, `benchmarks.json`, `profiles.json` and `meta.json` are merged, and a folder that isn't a valid report is an error, not skipped.
+
 The [docs](https://vitest.igan.dev/docs/) cover benchmarks, profiles, bundle size, the options and publishing from CI. Every igan package's reports are on [vitest.igan.dev](https://vitest.igan.dev).
 
 <br>
