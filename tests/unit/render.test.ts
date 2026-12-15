@@ -579,6 +579,20 @@ describe("partial reports", () => {
       expect(document.querySelector("#verdict")?.textContent).toBe("Fastest in 2 of 4 benchmarks.");
     });
 
+    test("a noisy faster task is never ordered behind a quiet slower one by the clamp", () => {
+      // NOTE: yugajs clamps to its 298 µs noise, other nets 100 µs. The clamp stops at other's net.
+      const document = cardsOf(withBaseline("noisy", 1000, 990, 1100, { own: 30 }));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "About as fast as other, net of the harness floor"
+      );
+      expect(document.querySelector("#verdict")?.textContent).toBe("Fastest in 1 of 1 benchmark.");
+      expect(document.querySelector(".card li.best")?.getAttribute("data-task")).toBe("yugajs");
+      const widths = [...document.querySelectorAll(".card .bar i")].map((bar) =>
+        bar.getAttribute("style")
+      );
+      expect(widths).toEqual(["width: 100.0%", "width: 0.0%", "width: 100.0%"]);
+    });
+
     test("a broken contender is left out, never NaN", () => {
       const scenario = withBaseline("broken", 1000, 1100, 1500);
       scenario.tasks.push({ ...scenario.tasks[0]!, name: "zero", hz: 0, rme: 0 });

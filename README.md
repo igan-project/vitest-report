@@ -47,9 +47,12 @@ Every benchmark run pays for the harness itself, which hides the difference betw
 
 ```ts
 // vitest.config.ts
-reporters: (["default", vitestReport({ floor: "baseline" })],
-  // a.bench.ts
-  bench("baseline", () => {}));
+reporters: ["default", vitestReport({ floor: "baseline" })],
+```
+
+```ts
+// a.bench.ts
+bench("baseline", () => {});
 bench("yugajs", () => yuga(date));
 ```
 
