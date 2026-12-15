@@ -1,5 +1,12 @@
 # @igan/vitest-report
 
+## 0.3.1
+
+### Patch Changes
+
+- c4739f1: The task named by the `floor` option is never ranked as a contender. Before, a floor task that another task beat (beyond noise) became an ordinary task, so a library could read "1.04× slower than baseline". Now it is never the best, the rival or counted in a verdict, whether or not it is usable as the floor; when it isn't, the other tasks are compared by `hz` and its row stays labeled "harness floor" with an empty bar.
+- 452b4d9: Clearing the benchmark search puts every section back as it was when the search started, or as you left it by clicking its title during the search. A section opened by find-in-page or the keyboard before a search stays open after it.
+
 ## 0.3.0
 
 ### Minor Changes
