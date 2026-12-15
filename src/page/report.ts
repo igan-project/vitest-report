@@ -615,29 +615,17 @@ export const render = (
       verdict.push(`<a class="fail" href="#failed-benchmarks">${brokenSummary}.</a>`);
 
     // NOTE: Every section starts collapsed. A search opens the sections with a match and hides the
-    // cards and sections without one; clearing it puts each section back as the reader left it.
-    // This is display only, the verdicts above are already written. A section's own state is
-    // remembered from its `toggle` event, so find-in-page and keyboard opens count too. The search's
-    // own writes are skipped: `toggle` fires after the write, so the state it set is recorded per
-    // section and the event that matches it is ignored. The record is dropped in a task queued after
-    // the write's own `toggle`, so one a browser merged or never fired can't swallow a later click.
+    // cards and sections without one; clearing it puts each section back as it was when the search
+    // started. This is display only, the verdicts above are already written. The sections' states are
+    // taken when a search starts, not tracked from `toggle` events: those fire later, in a task the
+    // browser orders as it likes, so they can't tell the reader's own toggles from the search's.
     const areaList = [...doc.querySelectorAll<HTMLElement>("[data-area]")] as HTMLDetailsElement[];
     const cardLists = new Map(
       areaList.map((area) => [area, [...area.querySelectorAll<HTMLElement>(".card")]])
     );
-    const manual = new Map(areaList.map((area) => [area, false]));
-    const set = new Map<HTMLDetailsElement, boolean>();
-    const write = (area: HTMLDetailsElement, open: boolean) => {
-      if (area.open === open) return;
-      set.set(area, open);
-      area.open = open;
-      (win?.setTimeout ?? setTimeout)(() => {
-        if (set.get(area) === open) set.delete(area);
-      });
-    };
-    // NOTE: Opens every section around an element, so it can be scrolled to and focused. A section
-    // opened this way is remembered like one the reader opened. A search that hid the element is
-    // cleared, since an element hidden by it can't be reached either.
+    let before: Map<HTMLDetailsElement, boolean> | null = null;
+    // NOTE: Opens every section around an element, so it can be scrolled to and focused. A search
+    // that hid the element is cleared first, since an element hidden by it can't be reached either.
     const reveal = (element: HTMLElement | null) => {
       if (!element) return;
       if (element.closest("[hidden]")) {
@@ -649,24 +637,12 @@ export const render = (
         let details = element.closest("details");
         details;
         details = details.parentElement?.closest("details") ?? null
-      ) {
-        if (manual.has(details as HTMLDetailsElement)) {
-          write(details as HTMLDetailsElement, true);
-          manual.set(details as HTMLDetailsElement, true);
-        } else details.open = true;
-      }
+      )
+        details.open = true;
     };
-    for (const area of areaList)
-      area.addEventListener("toggle", () => {
-        if (set.get(area) === area.open) set.delete(area);
-        else {
-          set.delete(area);
-          manual.set(area, area.open);
-        }
-      });
-    let searching = false;
     $("filter").addEventListener("input", (event) => {
       const query = (event.target as HTMLInputElement).value.trim().toLowerCase();
+      if (query && !before) before = new Map(areaList.map((area) => [area, area.open]));
       let shown = 0;
       for (const area of areaList) {
         const cards = cardLists.get(area) ?? [];
@@ -679,10 +655,10 @@ export const render = (
         for (const item of cards) item.hidden = !hits.includes(item);
         area.hidden = !hits.length;
         shown += hits.length ? 1 : 0;
-        const next = query ? hits.length > 0 : searching ? (manual.get(area) ?? false) : null;
-        if (next !== null) write(area, next);
+        if (query) area.open = hits.length > 0;
+        else if (before) area.open = before.get(area) ?? false;
       }
-      searching = query !== "";
+      if (!query) before = null;
       $("bench-none").hidden = !query || shown > 0;
     });
 

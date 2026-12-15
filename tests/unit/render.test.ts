@@ -221,7 +221,7 @@ describe("the report page", () => {
     found.open = false;
   });
 
-  test("a search write whose `toggle` never comes doesn't swallow the reader's next one", async () => {
+  test("a search puts the sections back as they were when it started, whatever `toggle`s fire", () => {
     const win = document.defaultView!;
     const filter = document.getElementById("filter") as HTMLInputElement;
     const type = (value: string) => {
@@ -229,21 +229,20 @@ describe("the report page", () => {
       filter.dispatchEvent(new win.Event("input"));
     };
     const areas = [...document.querySelectorAll<HTMLDetailsElement>("#bench-body details.area")];
-    const first = areas[0]!;
-    // The reader opened the section, then a search with no match closes it.
-    first.open = true;
-    // NOTE: A browser that merges or drops the `toggle`s of a close and a reopen in one task (as
-    // `reveal` does after clearing a search), held back here before they reach the section.
+    const [first, second] = [areas[0]!, areas[1]!];
+    // NOTE: No `toggle` reaches a section, as in a browser that merges them or fires them late.
     document.addEventListener("toggle", drop, true);
-    type("NO MATCH AT ALL");
     first.open = true;
-    document.removeEventListener("toggle", drop, true);
-    await new Promise((resolve) => win.setTimeout(resolve));
-    // The reader closes it: a search cleared afterwards leaves it closed.
-    first.open = false;
     type("YUGAJS");
+    // The reader closes one the search opened; clearing still restores the state before the search.
+    second.open = false;
+    type("NO MATCH AT ALL");
     type("");
-    expect(first.open).toBe(false);
+    expect(first.open).toBe(true);
+    expect(second.open).toBe(false);
+    expect(areas.slice(1).every((area) => !area.open)).toBe(true);
+    document.removeEventListener("toggle", drop, true);
+    first.open = false;
   });
 
   test("searching opens matching sections, hides the rest and restores them when cleared", () => {
