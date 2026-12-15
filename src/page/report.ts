@@ -619,12 +619,22 @@ export const render = (
     // This is display only, the verdicts above are already written. A section's own state is
     // remembered from its `toggle` event, so find-in-page and keyboard opens count too. The search's
     // own writes are skipped: `toggle` fires after the write, so the state it set is recorded per
-    // section and the event that matches it is ignored.
+    // section and the event that matches it is ignored. The record is dropped in a task queued after
+    // the write's own `toggle`, so one a browser merged or never fired can't swallow a later click.
     const areaList = [...doc.querySelectorAll<HTMLElement>("[data-area]")] as HTMLDetailsElement[];
     const cardLists = new Map(
       areaList.map((area) => [area, [...area.querySelectorAll<HTMLElement>(".card")]])
     );
     const manual = new Map(areaList.map((area) => [area, false]));
+    const set = new Map<HTMLDetailsElement, boolean>();
+    const write = (area: HTMLDetailsElement, open: boolean) => {
+      if (area.open === open) return;
+      set.set(area, open);
+      area.open = open;
+      (win?.setTimeout ?? setTimeout)(() => {
+        if (set.get(area) === open) set.delete(area);
+      });
+    };
     // NOTE: Opens every section around an element, so it can be scrolled to and focused. A section
     // opened this way is remembered like one the reader opened. A search that hid the element is
     // cleared, since an element hidden by it can't be reached either.
@@ -640,12 +650,12 @@ export const render = (
         details;
         details = details.parentElement?.closest("details") ?? null
       ) {
-        details.open = true;
-        if (manual.has(details as HTMLDetailsElement))
+        if (manual.has(details as HTMLDetailsElement)) {
+          write(details as HTMLDetailsElement, true);
           manual.set(details as HTMLDetailsElement, true);
+        } else details.open = true;
       }
     };
-    const set = new Map<HTMLDetailsElement, boolean>();
     for (const area of areaList)
       area.addEventListener("toggle", () => {
         if (set.get(area) === area.open) set.delete(area);
@@ -670,10 +680,7 @@ export const render = (
         area.hidden = !hits.length;
         shown += hits.length ? 1 : 0;
         const next = query ? hits.length > 0 : searching ? (manual.get(area) ?? false) : null;
-        if (next !== null && next !== area.open) {
-          set.set(area, next);
-          area.open = next;
-        }
+        if (next !== null) write(area, next);
       }
       searching = query !== "";
       $("bench-none").hidden = !query || shown > 0;

@@ -116,6 +116,9 @@ const cardsWith = (
 const cardsOf = (...scenarios: ReturnType<typeof withBaseline>[]) =>
   cardsWith({ floor: "baseline" }, ...scenarios);
 
+// NOTE: Holds a `toggle` back before it reaches its section.
+const drop = (event: Event) => event.stopImmediatePropagation();
+
 describe("the report page", () => {
   const { document } = page(reference, {
     title: "yugajs",
@@ -216,6 +219,31 @@ describe("the report page", () => {
     type("");
     expect(areas.filter((area) => area.open)).toEqual([found]);
     found.open = false;
+  });
+
+  test("a search write whose `toggle` never comes doesn't swallow the reader's next one", async () => {
+    const win = document.defaultView!;
+    const filter = document.getElementById("filter") as HTMLInputElement;
+    const type = (value: string) => {
+      filter.value = value;
+      filter.dispatchEvent(new win.Event("input"));
+    };
+    const areas = [...document.querySelectorAll<HTMLDetailsElement>("#bench-body details.area")];
+    const first = areas[0]!;
+    // The reader opened the section, then a search with no match closes it.
+    first.open = true;
+    // NOTE: A browser that merges or drops the `toggle`s of a close and a reopen in one task (as
+    // `reveal` does after clearing a search), held back here before they reach the section.
+    document.addEventListener("toggle", drop, true);
+    type("NO MATCH AT ALL");
+    first.open = true;
+    document.removeEventListener("toggle", drop, true);
+    await new Promise((resolve) => win.setTimeout(resolve));
+    // The reader closes it: a search cleared afterwards leaves it closed.
+    first.open = false;
+    type("YUGAJS");
+    type("");
+    expect(first.open).toBe(false);
   });
 
   test("searching opens matching sections, hides the rest and restores them when cleared", () => {
