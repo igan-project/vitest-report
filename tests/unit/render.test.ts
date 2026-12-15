@@ -1222,6 +1222,30 @@ describe("profiles", () => {
     expect(document.activeElement).toBe(document.querySelector('.flame-row[data-task="other"]'));
   });
 
+  test("a #profile= link during a search keeps its section open when the search is cleared", () => {
+    const { document, window } = page(
+      { meta: null, tests: null, benchmarks, sizes: null, profiles },
+      {},
+      "http://localhost/"
+    );
+    const filter = document.getElementById("filter") as HTMLInputElement;
+    const type = (value: string) => {
+      filter.value = value;
+      filter.dispatchEvent(new window.Event("input") as unknown as Event);
+    };
+    const area = document.querySelector<HTMLDetailsElement>("details[data-area]")!;
+    type("other");
+    expect(area.open).toBe(true);
+    // The reader closes the section the search opened, then a link reopens it.
+    area.open = false;
+    window.location.hash = "#profile=Scenario%20%3E%20parse/other";
+    window.dispatchEvent(new window.Event("hashchange"));
+    expect(filter.value).toBe("other");
+    expect(area.open).toBe(true);
+    type("");
+    expect(area.open).toBe(true);
+  });
+
   test("an unknown #profile= link opens nothing", () => {
     const { document } = page(
       { meta: null, tests: null, benchmarks, sizes: null, profiles },

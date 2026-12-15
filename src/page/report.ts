@@ -626,6 +626,7 @@ export const render = (
     let before: Map<HTMLDetailsElement, boolean> | null = null;
     // NOTE: Opens every section around an element, so it can be scrolled to and focused. A search
     // that hid the element is cleared first, since an element hidden by it can't be reached either.
+    // A section it opens during a search stays open when the search is cleared.
     const reveal = (element: HTMLElement | null) => {
       if (!element) return;
       if (element.closest("[hidden]")) {
@@ -637,8 +638,12 @@ export const render = (
         let details = element.closest("details");
         details;
         details = details.parentElement?.closest("details") ?? null
-      )
+      ) {
         details.open = true;
+        // NOTE: Clearing a search later keeps it open.
+        if (before?.has(details as HTMLDetailsElement))
+          before.set(details as HTMLDetailsElement, true);
+      }
     };
     $("filter").addEventListener("input", (event) => {
       const query = (event.target as HTMLInputElement).value.trim().toLowerCase();
