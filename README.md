@@ -42,20 +42,3 @@ The [docs](https://vitest.igan.dev/docs/) cover benchmarks, profiles, bundle siz
 <a href="https://igan.dev"><img src="https://raw.githubusercontent.com/igan-project/atmospherics/main/brand/logo/igan-banner.svg" alt="igan" height="40"></a>
 
 vitest-report is an [igan](https://igan.dev) library, MIT licensed.
-
-## Benchmark floor
-
-Every benchmark run pays for the harness itself, which hides the difference between very fast tasks. Add a task that measures it, an empty function run the same way as the others, and name it in the `floor` option (off by default):
-
-```ts
-// vitest.config.ts
-reporters: ["default", vitestReport({ floor: "baseline" })],
-```
-
-```ts
-// a.bench.ts
-bench("baseline", () => {});
-bench("yugajs", () => yuga(date));
-```
-
-A scenario with a task of that name is then compared by net time per operation, `1 / hz` minus the floor's, and its row reads "harness floor". The page says "At the harness floor" when every task is within noise of it. A task's noise is the floor's absolute error plus its own (`1 / hz` times `rme`), or 2% of the floor's time if larger. Two tasks are "about as fast" when their net times differ by no more than their own errors added, or 2% of the floor's time. The task named by the option is never ranked as a library, best, rival or counted in a verdict. When it is slower than another task beyond noise (or has no usable rate) it is not used as the floor, its row stays labeled and the other tasks are compared by `hz`. Without the option every scenario is compared by `hz`, whatever its tasks are called.
