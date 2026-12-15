@@ -195,7 +195,10 @@ const squarify = <T extends { value: number }>(
 ): (T & Box)[] => {
   const total = items.reduce((sum, item) => sum + item.value, 0);
   const out: (T & Box)[] = [];
-  let rest = items.map((item) => ({ ...item, area: total ? (item.value / total) * w * h : 0 }));
+  let rest = items.map((item) => ({
+    ...item,
+    area: total ? (item.value / total) * w * h : 0,
+  }));
   while (rest.length && w > 0 && h > 0) {
     const side = Math.min(w, h);
     const row = [rest[0]!];
@@ -336,7 +339,8 @@ export const render = (
     };
 
     // NOTE: Files are grouped by the folders of their paths, relative to the project root. A folder
-    // whose only child is another folder joins it ("tests/unit"), and every folder starts collapsed.
+    // whose only child is another folder joins it ("tests/unit"). A folder starts collapsed unless a
+    // test or a file inside it failed, so a failure is never hidden.
     type Folder = { folders: Map<string, Folder>; files: FileEntry[] };
     const root: Folder = { folders: new Map(), files: [] };
     for (const file of tests.files) {
@@ -360,10 +364,16 @@ export const render = (
             name += `/${next}`;
             child = only;
           }
-          const inside = within(child).flatMap((file) => file.tests);
+          const files = within(child);
+          const inside = files.flatMap((file) => file.tests);
           const failing = inside.filter((test) => test.state === "failed").length;
-          return `<details class="folder" data-folder>
-              <summary><span class="folder-name">${escape(name)}/</span><span class="folder-count">${plural(inside.length, "test")}${failing ? `, <span class="fail">${failing} failing</span>` : ""}</span></summary>
+          const unloaded = files.filter((file) => file.errors.length).length;
+          const marks = [
+            failing ? `${failing} failing` : "",
+            unloaded ? `${plural(unloaded, "file")} failed` : "",
+          ].filter(Boolean);
+          return `<details class="folder" data-folder${marks.length ? " open" : ""}>
+              <summary><span class="folder-name">${escape(name)}/</span><span class="folder-count">${plural(inside.length, "test")}${marks.length ? `, <span class="fail">${marks.join(" · ")}</span>` : ""}</span></summary>
               <div class="folder-body">${group(child)}</div>
             </details>`;
         })
@@ -613,6 +623,26 @@ export const render = (
       areaList.map((area) => [area, [...area.querySelectorAll<HTMLElement>(".card")]])
     );
     const manual = new Map(areaList.map((area) => [area, false]));
+    // NOTE: Opens every section around an element, so it can be scrolled to and focused. A section
+    // opened this way is remembered like one the reader opened. A search that hid the element is
+    // cleared, since an element hidden by it can't be reached either.
+    const reveal = (element: HTMLElement | null) => {
+      if (!element) return;
+      if (element.closest("[hidden]")) {
+        const filter = $("filter") as HTMLInputElement;
+        filter.value = "";
+        filter.dispatchEvent(new (win?.Event ?? Event)("input"));
+      }
+      for (
+        let details = element.closest("details");
+        details;
+        details = details.parentElement?.closest("details") ?? null
+      ) {
+        details.open = true;
+        if (manual.has(details as HTMLDetailsElement))
+          manual.set(details as HTMLDetailsElement, true);
+      }
+    };
     for (const area of areaList)
       area.querySelector("summary")!.addEventListener("click", () => {
         manual.set(area, !area.open);
@@ -713,18 +743,25 @@ export const render = (
         win.history.replaceState(null, "", url);
       };
       let current: number | undefined;
-      const show = profileViewer(doc, report, subject, (task) => {
-        const id = current === undefined ? undefined : idOf.get(current);
-        setHash(
-          task === null || id === undefined
-            ? ""
-            : `#profile=${encodeURIComponent(id)}/${encodeURIComponent(task)}`
-        );
-      });
+      const show = profileViewer(
+        doc,
+        report,
+        subject,
+        (task) => {
+          const id = current === undefined ? undefined : idOf.get(current);
+          setHash(
+            task === null || id === undefined
+              ? ""
+              : `#profile=${encodeURIComponent(id)}/${encodeURIComponent(task)}`
+          );
+        },
+        reveal
+      );
       const open = (index: number, task: string, from: HTMLElement | null) => {
         const profile = matched.get(index);
         if (!profile) return false;
         current = index;
+        reveal(from);
         show(scenarios[index]!.title, profile, task, from);
         return true;
       };
@@ -757,6 +794,7 @@ export const render = (
           const row = doc.querySelector<HTMLElement>(
             `.card[data-scenario="${index}"] .flame-row[data-task="${CSS_ESCAPE(task)}"]`
           );
+          reveal(row);
           row?.scrollIntoView?.({ block: "center" });
           open(index, task, row);
         } catch {
@@ -988,7 +1026,8 @@ const profileViewer = (
   doc: Document,
   profiles: ProfilesReport,
   subject: string | null,
-  onChange: (task: string | null) => void = () => {}
+  onChange: (task: string | null) => void = () => {},
+  reveal: (element: HTMLElement | null) => void = () => {}
 ) => {
   const $ = (id: string) => doc.getElementById(id) as HTMLElement;
   const dialog = $("flame") as HTMLDialogElement;
@@ -1145,6 +1184,7 @@ const profileViewer = (
   dialog.addEventListener("close", () => {
     hover.hidden = true;
     onChange(null);
+    reveal(returnTo);
     returnTo?.focus();
   });
   // NOTE: A click on the backdrop (the dialog itself, outside its content) closes it.

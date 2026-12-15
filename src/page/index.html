@@ -376,12 +376,14 @@
       }
       .area > summary h3::before,
       .folder > summary .folder-name::before {
-        content: "▸";
+        content: "";
         display: inline-block;
-        width: 1.2em;
-        color: var(--soft);
-        font-family: "IBM Plex Sans", system-ui, sans-serif;
-        font-weight: 400;
+        width: 0.7em;
+        height: 0.7em;
+        margin-right: 0.55em;
+        background: var(--soft);
+        clip-path: polygon(15% 0, 100% 50%, 15% 100%);
+        vertical-align: -0.02em;
         transition: transform 0.12s;
       }
       .area[open] > summary h3::before,

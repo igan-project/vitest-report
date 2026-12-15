@@ -792,8 +792,8 @@ describe("test folders", () => {
       ),
     });
     expect(folders(doc)).toEqual([
-      { name: "src/", count: "3 tests, 1 failing", open: false, parent: undefined },
-      { name: "a/", count: "2 tests, 1 failing", open: false, parent: "src/" },
+      { name: "src/", count: "3 tests, 1 failing", open: true, parent: undefined },
+      { name: "a/", count: "2 tests, 1 failing", open: true, parent: "src/" },
       { name: "b/c/d/", count: "1 test", open: false, parent: "src/" },
       { name: "e2e/", count: "1 test", open: false, parent: undefined },
     ]);
@@ -814,6 +814,50 @@ describe("test folders", () => {
     expect([...doc.querySelectorAll("#tests .strip .name")].map((n) => n.textContent)).toEqual([
       "[web] a.test.ts",
       "[api] b.test.ts",
+    ]);
+  });
+});
+
+describe("failing folders", () => {
+  test("a file that failed to load marks its folder and the parents, and opens them", () => {
+    const doc = renderData({
+      tests: testsReport(
+        [
+          file("src/a/ok.test.ts"),
+          file("src/c/ok.test.ts"),
+          fileOf("src/a/b/broken.test.ts", ["SyntaxError"], []),
+          file("e2e/fine.test.ts"),
+        ],
+        []
+      ),
+    });
+    expect(folders(doc)).toEqual([
+      { name: "src/", count: "2 tests, 1 file failed", open: true, parent: undefined },
+      { name: "a/", count: "1 test, 1 file failed", open: true, parent: "src/" },
+      { name: "b/", count: "0 tests, 1 file failed", open: true, parent: "a/" },
+      { name: "c/", count: "1 test", open: false, parent: "src/" },
+      { name: "e2e/", count: "1 test", open: false, parent: undefined },
+    ]);
+    expect(doc.querySelector("#tests .folder-count .fail")?.textContent).toBe("1 file failed");
+  });
+
+  test("failing tests and a broken file combine, and the folder starts open", () => {
+    const doc = renderData({
+      tests: testsReport(
+        [
+          file("tests/a.test.ts", "failed"),
+          fileOf("tests/b.test.ts", ["Error: afterAll"], [passing("one")]),
+        ],
+        []
+      ),
+    });
+    expect(folders(doc)).toEqual([
+      {
+        name: "tests/",
+        count: "2 tests, 1 failing · 1 file failed",
+        open: true,
+        parent: undefined,
+      },
     ]);
   });
 });
@@ -1089,6 +1133,48 @@ describe("profiles", () => {
     );
     expect(document.getElementById("flame")?.hasAttribute("open")).toBe(true);
     expect(document.querySelector('#flame-tasks [aria-pressed="true"]')?.textContent).toBe("other");
+  });
+
+  test("a #profile= link opens the closed section around its row, and keeps it open", () => {
+    const { document, window } = page(
+      { meta: null, tests: null, benchmarks, sizes: null, profiles },
+      {},
+      "http://localhost/#profile=Scenario%20%3E%20parse/other"
+    );
+    const area = document.querySelector<HTMLDetailsElement>("details[data-area]")!;
+    expect(area.open).toBe(true);
+    expect(document.getElementById("flame")?.hasAttribute("open")).toBe(true);
+    // NOTE: A search hides the sections, clearing it keeps the opened one open.
+    const filter = document.getElementById("filter") as HTMLInputElement;
+    const type = (value: string) => {
+      filter.value = value;
+      filter.dispatchEvent(new window.Event("input") as unknown as Event);
+    };
+    type("nothing matches this");
+    expect(area.hidden).toBe(true);
+    type("");
+    expect(area.hidden).toBe(false);
+    expect(area.open).toBe(true);
+  });
+
+  test("a #profile= link clears a search that hid its row, and closing returns focus to it", () => {
+    const { document, window } = page(
+      { meta: null, tests: null, benchmarks, sizes: null, profiles },
+      {},
+      "http://localhost/"
+    );
+    const filter = document.getElementById("filter") as HTMLInputElement;
+    filter.value = "nothing matches this";
+    filter.dispatchEvent(new window.Event("input") as unknown as Event);
+    const area = document.querySelector<HTMLDetailsElement>("details[data-area]")!;
+    expect(area.hidden).toBe(true);
+    window.location.hash = "#profile=Scenario%20%3E%20parse/other";
+    window.dispatchEvent(new window.Event("hashchange"));
+    expect(filter.value).toBe("");
+    expect(area.hidden).toBe(false);
+    expect(area.open).toBe(true);
+    document.getElementById("flame-close")!.click();
+    expect(document.activeElement).toBe(document.querySelector('.flame-row[data-task="other"]'));
   });
 
   test("an unknown #profile= link opens nothing", () => {
