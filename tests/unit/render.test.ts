@@ -199,6 +199,25 @@ describe("the report page", () => {
     expect(document.querySelector("label[for=filter]")?.textContent).toBe("Search benchmarks");
   });
 
+  test("a section opened by find-in-page stays open after a search, one the search opened closes", () => {
+    const filter = document.getElementById("filter") as HTMLInputElement;
+    const Event = document.defaultView!.Event;
+    const type = (value: string) => {
+      filter.value = value;
+      filter.dispatchEvent(new Event("input"));
+    };
+    const areas = [...document.querySelectorAll<HTMLDetailsElement>("#bench-body details.area")];
+    const found = areas[0]!;
+    // Find-in-page opens a section without a click, the browser only fires `toggle` (happy-dom
+    // fires it on its own when `open` changes).
+    found.open = true;
+    type("YUGAJS");
+    expect(areas.every((area) => area.open)).toBe(true);
+    type("");
+    expect(areas.filter((area) => area.open)).toEqual([found]);
+    found.open = false;
+  });
+
   test("searching opens matching sections, hides the rest and restores them when cleared", () => {
     const filter = document.getElementById("filter") as HTMLInputElement;
     const type = (value: string) => {
@@ -213,7 +232,6 @@ describe("the report page", () => {
 
     // A section the reader opened by hand stays open once the search is cleared.
     const mine = areas[0]!;
-    mine.querySelector("summary")!.dispatchEvent(new document.defaultView!.Event("click"));
     mine.open = true;
 
     type(scenario.toUpperCase());

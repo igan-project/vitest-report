@@ -617,7 +617,9 @@ export const render = (
     // NOTE: Every section starts collapsed. A search opens the sections with a match and hides the
     // cards and sections without one; clearing it puts each section back as the reader left it.
     // This is display only, the verdicts above are already written. A section's own state is
-    // remembered when the reader clicks its summary (a keyboard toggle clicks it too).
+    // remembered from its `toggle` event, so find-in-page and keyboard opens count too. The search's
+    // own writes are skipped: `toggle` fires after the write, so the state it set is recorded per
+    // section and the event that matches it is ignored.
     const areaList = [...doc.querySelectorAll<HTMLElement>("[data-area]")] as HTMLDetailsElement[];
     const cardLists = new Map(
       areaList.map((area) => [area, [...area.querySelectorAll<HTMLElement>(".card")]])
@@ -643,9 +645,14 @@ export const render = (
           manual.set(details as HTMLDetailsElement, true);
       }
     };
+    const set = new Map<HTMLDetailsElement, boolean>();
     for (const area of areaList)
-      area.querySelector("summary")!.addEventListener("click", () => {
-        manual.set(area, !area.open);
+      area.addEventListener("toggle", () => {
+        if (set.get(area) === area.open) set.delete(area);
+        else {
+          set.delete(area);
+          manual.set(area, area.open);
+        }
       });
     let searching = false;
     $("filter").addEventListener("input", (event) => {
@@ -662,8 +669,11 @@ export const render = (
         for (const item of cards) item.hidden = !hits.includes(item);
         area.hidden = !hits.length;
         shown += hits.length ? 1 : 0;
-        if (query) area.open = hits.length > 0;
-        else if (searching) area.open = manual.get(area) ?? false;
+        const next = query ? hits.length > 0 : searching ? (manual.get(area) ?? false) : null;
+        if (next !== null && next !== area.open) {
+          set.set(area, next);
+          area.open = next;
+        }
       }
       searching = query !== "";
       $("bench-none").hidden = !query || shown > 0;
