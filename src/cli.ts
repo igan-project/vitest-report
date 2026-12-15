@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
+import { MergeError, mergeDirs } from "./merge-dirs.js";
 import { serve } from "./serve.js";
 import { analyzeFile } from "./size.js";
 
@@ -16,6 +17,11 @@ Commands:
     --map <file>       The source map (default: from sourceMappingURL, or <bundle>.map)
     --fold <names>     Comma-separated declarations whose members fold into one tile
     --no-fold-objects  Keep object literal members as separate tiles
+
+  merge <dir...>     Merge report folders into one complete report (data files and page), for
+                     reports made on several machines. A later folder wins where two have the
+                     same file (same project and path). --out may be one of the folders.
+    --out <dir>        The merged report folder (required)
 
   serve [dir]        Serve a report folder on http://127.0.0.1 (default: vitest-report)
     --port <port>      The port (default: 4173)
@@ -90,6 +96,17 @@ if (command === "size") {
   console.log(
     `Size map: ${report.total} B minified, ${report.brotli} B brotli, ${report.files.length} files → ${relative(process.cwd(), output).startsWith("..") ? output : relative(process.cwd(), output)}`
   );
+} else if (command === "merge") {
+  const { values, positionals } = parse(rest, { out: { type: "string" } });
+  if (!positionals.length) fail("vitest-report merge: missing the report folders to merge.");
+  if (!values.out) fail("vitest-report merge: missing --out <dir>.");
+  try {
+    const kinds = await mergeDirs(positionals, values.out as string);
+    console.log(`Merged ${positionals.length} folders (${kinds.join(", ")}) → ${values.out}`);
+  } catch (error) {
+    if (!(error instanceof MergeError)) throw error;
+    fail(`vitest-report merge: ${error.message}`);
+  }
 } else if (command === "serve" || command === "open") {
   const { values, positionals } = parse(rest, {
     port: { type: "string", default: "4173" },

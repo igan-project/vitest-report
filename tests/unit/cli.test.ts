@@ -15,6 +15,7 @@ describe("cli", () => {
     ["-h", ["-h"]],
     ["size --help", ["size", "--help"]],
     ["size -h", ["size", "-h"]],
+    ["merge --help", ["merge", "--help"]],
     ["serve --help", ["serve", "--help"]],
     ["open --help", ["open", "--help"]],
   ])("prints the usage for %s", (_, args) => {
@@ -39,5 +40,15 @@ describe("cli", () => {
 
     expect(status).toBe(1);
     expect(stderr).toMatch(/^vitest-report size: missing the bundle path\./);
+  });
+
+  it("explains missing merge arguments", () => {
+    expect(run("merge", "--out", "x").stderr).toMatch(
+      /^vitest-report merge: missing the report folders/
+    );
+    expect(run("merge", "a").stderr).toMatch(/^vitest-report merge: missing --out/);
+    const { status, stderr } = run("merge", "/nowhere/report", "--out", "/nowhere/out");
+    expect(status).toBe(1);
+    expect(stderr).toMatch(/^vitest-report merge: \/nowhere\/report doesn't exist\./);
   });
 });
