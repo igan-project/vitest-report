@@ -318,23 +318,57 @@ export const render = (
         `<a class="fail" href="#test-failures">${plural(broken.length, "test file")} failed to load.</a>`
       );
 
-    const strips = tests.files
-      .map((file) => {
-        const path = fileLabel(file, projects);
-        const slash = path.lastIndexOf("/") + 1;
-        const cells = file.tests
-          .map(
-            (test) =>
-              `<i class="${escape(test.state)}" title="${escape(`${fullName(test)} (${test.state})`)}"></i>`
-          )
-          .join("");
-        return `<div class="strip">
-              <div class="name" title="${escape(path)}"><span>${escape(path.slice(0, slash))}</span>${escape(path.slice(slash))}</div>
+    const strip = (file: FileEntry): string => {
+      const path = fileLabel(file, projects);
+      const base = file.path.slice(file.path.lastIndexOf("/") + 1);
+      const name = projects && file.project ? `[${file.project}] ${base}` : base;
+      const cells = file.tests
+        .map(
+          (test) =>
+            `<i class="${escape(test.state)}" title="${escape(`${fullName(test)} (${test.state})`)}"></i>`
+        )
+        .join("");
+      return `<div class="strip">
+              <div class="name" title="${escape(path)}">${escape(name)}</div>
               <div class="cells" role="img" aria-label="${escape(`${path}: ${plural(file.tests.length, "test")}`)}">${cells}</div>
               <div class="total">${file.tests.length}</div>
             </div>`;
-      })
-      .join("");
+    };
+
+    // NOTE: Files are grouped by the folders of their paths, relative to the project root. A folder
+    // whose only child is another folder joins it ("tests/unit"), and every folder starts collapsed.
+    type Folder = { folders: Map<string, Folder>; files: FileEntry[] };
+    const root: Folder = { folders: new Map(), files: [] };
+    for (const file of tests.files) {
+      let folder = root;
+      for (const part of file.path.split("/").slice(0, -1).filter(Boolean)) {
+        if (!folder.folders.has(part)) folder.folders.set(part, { folders: new Map(), files: [] });
+        folder = folder.folders.get(part)!;
+      }
+      folder.files.push(file);
+    }
+    const within = (folder: Folder): FileEntry[] => [
+      ...folder.files,
+      ...[...folder.folders.values()].flatMap(within),
+    ];
+    const group = (folder: Folder): string =>
+      [...folder.folders]
+        .map(([first, child]) => {
+          let name = first;
+          while (!child.files.length && child.folders.size === 1) {
+            const [[next, only]] = [...child.folders] as [[string, Folder]];
+            name += `/${next}`;
+            child = only;
+          }
+          const inside = within(child).flatMap((file) => file.tests);
+          const failing = inside.filter((test) => test.state === "failed").length;
+          return `<details class="folder" data-folder>
+              <summary><span class="folder-name">${escape(name)}/</span><span class="folder-count">${plural(inside.length, "test")}${failing ? `, <span class="fail">${failing} failing</span>` : ""}</span></summary>
+              <div class="folder-body">${group(child)}</div>
+            </details>`;
+        })
+        .join("") + folder.files.map(strip).join("");
+    const strips = group(root);
 
     const failures = [
       ...tests.files.flatMap((file) => [
@@ -543,10 +577,10 @@ export const render = (
           subject !== null && compared > before[0]!
             ? `${escape(subject)} is fastest in ${leads - before[1]!} of ${compared - before[0]!}`
             : plural(items.length, "scenario");
-        return `<section class="area" data-area>
-            <header><h3>${escape(area)}</h3><p>${summary}</p></header>
+        return `<details class="area" data-area>
+            <summary><h3>${escape(area)}</h3><span class="area-summary">${summary}</span></summary>
             <div class="cards">${cards}</div>
-          </section>`;
+          </details>`;
       })
       .join("");
 
@@ -570,17 +604,23 @@ export const render = (
     if (broken.length)
       verdict.push(`<a class="fail" href="#failed-benchmarks">${brokenSummary}.</a>`);
 
-    // NOTE: Filtering never hides anything, so the page keeps its size: matching cards move to the
-    // front of their grid in their original order, the rest follow them grayed out, and areas without
-    // a match move below the others.
-    const areaList = [...doc.querySelectorAll<HTMLElement>("[data-area]")];
+    // NOTE: Every section starts collapsed. A search opens the sections with a match and hides the
+    // cards and sections without one; clearing it puts each section back as the reader left it.
+    // This is display only, the verdicts above are already written. A section's own state is
+    // remembered when the reader clicks its summary (a keyboard toggle clicks it too).
+    const areaList = [...doc.querySelectorAll<HTMLElement>("[data-area]")] as HTMLDetailsElement[];
     const cardLists = new Map(
       areaList.map((area) => [area, [...area.querySelectorAll<HTMLElement>(".card")]])
     );
+    const manual = new Map(areaList.map((area) => [area, false]));
+    for (const area of areaList)
+      area.querySelector("summary")!.addEventListener("click", () => {
+        manual.set(area, !area.open);
+      });
+    let searching = false;
     $("filter").addEventListener("input", (event) => {
       const query = (event.target as HTMLInputElement).value.trim().toLowerCase();
-      const matching: HTMLElement[] = [];
-      const rest: HTMLElement[] = [];
+      let shown = 0;
       for (const area of areaList) {
         const cards = cardLists.get(area) ?? [];
         const hits = cards.filter(
@@ -589,14 +629,14 @@ export const render = (
             item.dataset["areaName"]!.includes(query) ||
             item.dataset["search"]!.includes(query)
         );
-        const misses = cards.filter((item) => !hits.includes(item));
-        for (const item of hits) item.classList.remove("dim");
-        for (const item of misses) item.classList.add("dim");
-        area.querySelector(".cards")!.append(...hits, ...misses);
-        area.classList.toggle("dim", !hits.length);
-        (hits.length ? matching : rest).push(area);
+        for (const item of cards) item.hidden = !hits.includes(item);
+        area.hidden = !hits.length;
+        shown += hits.length ? 1 : 0;
+        if (query) area.open = hits.length > 0;
+        else if (searching) area.open = manual.get(area) ?? false;
       }
-      $("bench-body").append(...matching, ...rest);
+      searching = query !== "";
+      $("bench-none").hidden = !query || shown > 0;
     });
 
     // NOTE: Profiles come after the page is drawn (`profiles.json` is the largest file), each

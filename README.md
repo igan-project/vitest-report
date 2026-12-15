@@ -33,6 +33,8 @@ npx vitest-report open
 
 [![yuga's report: the headline, the tests and the bundle size treemap](docs/screenshot.png)](https://vitest.igan.dev/yuga/)
 
+On the page, the test files are grouped into collapsible folders by their relative paths, and each benchmark section is collapsible too. Everything starts collapsed. Typing in the benchmark search (library or benchmark names, case-insensitive) opens the matching sections and hides the rest.
+
 The [docs](https://vitest.igan.dev/docs/) cover benchmarks, profiles, bundle size, the options and publishing from CI. Every igan package's reports are on [vitest.igan.dev](https://vitest.igan.dev).
 
 <br>

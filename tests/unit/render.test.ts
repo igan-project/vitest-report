@@ -154,12 +154,24 @@ describe("the report page", () => {
     expect(document.querySelector("#test-failures")).toBeNull();
   });
 
+  test("groups the test files into collapsed folders by their relative path", () => {
+    const folders = [...document.querySelectorAll("#tests details.folder")];
+    expect(folders).toHaveLength(1);
+    expect((folders[0] as HTMLDetailsElement).open).toBe(false);
+    // NOTE: "tests" only holds "unit", so the two join.
+    expect(folders[0]?.querySelector("summary .folder-name")?.textContent).toBe("tests/unit/");
+    expect(folders[0]?.querySelectorAll(".folder-body > .strip")).toHaveLength(3);
+    expect(text("#tests .folder-body .strip .name")).toBe("api.test.ts");
+    expect(document.querySelector("#tests .strip .name")?.getAttribute("title")).toBe(
+      "tests/unit/api.test.ts"
+    );
+  });
+
   test("renders one benchmark area per top-level describe with a card per scenario", () => {
     const scenarios = reference.benchmarks.files.flatMap((file) =>
       file.tests.flatMap((entry) => entry.benchmarks)
     );
     expect(document.querySelectorAll("#bench-body .card")).toHaveLength(scenarios.length);
-    expect(text("#bench-body .area header p")).toMatch(/^yugajs is fastest in \d+ of \d+$/);
     const card = document.querySelector("#bench-body .card")!;
     const rates = [...card.querySelectorAll(".bars li")].map((row) =>
       row.querySelector(".bar i")!.getAttribute("style")
@@ -175,24 +187,62 @@ describe("the report page", () => {
     expect((document.getElementById("benchmarks") as HTMLElement).hidden).toBe(false);
   });
 
-  test("filtering moves matches to the front and grays out the rest, hiding nothing", () => {
+  test("benchmark sections render collapsed, with a title and a summary line", () => {
+    const areas = [...document.querySelectorAll("#bench-body details.area")];
+    expect(areas.length).toBeGreaterThan(1);
+    for (const area of areas) {
+      expect((area as HTMLDetailsElement).open).toBe(false);
+      expect(area.querySelector("summary h3")?.textContent).toBeTruthy();
+      expect(area.querySelector("summary .area-summary")?.textContent).toBeTruthy();
+    }
+    expect(text("#bench-body summary .area-summary")).toMatch(/^yugajs is fastest in \d+ of \d+$/);
+    expect(document.querySelector("label[for=filter]")?.textContent).toBe("Search benchmarks");
+  });
+
+  test("searching opens matching sections, hides the rest and restores them when cleared", () => {
     const filter = document.getElementById("filter") as HTMLInputElement;
-    const cards = document.querySelectorAll("#bench-body .card").length;
-    const areas = [...document.querySelectorAll("#bench-body .area")];
+    const type = (value: string) => {
+      filter.value = value;
+      filter.dispatchEvent(new document.defaultView!.Event("input"));
+    };
+    const areas = [...document.querySelectorAll<HTMLDetailsElement>("#bench-body details.area")];
+    const verdict = document.getElementById("verdict")!.textContent;
     const last = areas.at(-1)!;
     const scenario = last.querySelector(".card:last-child h4")!.textContent!;
+    const none = document.getElementById("bench-none") as HTMLElement;
 
-    filter.value = scenario;
-    filter.dispatchEvent(new document.defaultView!.Event("input"));
-    expect(document.querySelectorAll("#bench-body .card")).toHaveLength(cards);
-    expect(document.querySelector("#bench-body .area")).toBe(last);
-    expect(last.querySelector(".card h4")?.textContent).toBe(scenario);
-    expect(last.querySelector(".card")?.classList.contains("dim")).toBe(false);
-    expect(areas[0]?.classList.contains("dim")).toBe(true);
+    // A section the reader opened by hand stays open once the search is cleared.
+    const mine = areas[0]!;
+    mine.querySelector("summary")!.dispatchEvent(new document.defaultView!.Event("click"));
+    mine.open = true;
 
-    filter.value = "";
-    filter.dispatchEvent(new document.defaultView!.Event("input"));
-    expect(document.querySelectorAll("#bench-body .dim")).toHaveLength(0);
+    type(scenario.toUpperCase());
+    expect(last.open).toBe(true);
+    expect(last.hidden).toBe(false);
+    const visible = [...last.querySelectorAll<HTMLElement>(".card")].filter((card) => !card.hidden);
+    expect(visible.map((card) => card.querySelector("h4")?.textContent)).toContain(scenario);
+    expect(areas.filter((area) => area.hidden)).toHaveLength(areas.length - 1);
+    expect(mine.hidden).toBe(true);
+    expect(none.hidden).toBe(true);
+    expect(document.getElementById("verdict")!.textContent).toBe(verdict);
+
+    // A library (task) name and a section name match too.
+    type("YUGAJS");
+    expect(areas.every((area) => !area.hidden && area.open)).toBe(true);
+    type(last.querySelector("summary h3")!.textContent!.toLowerCase());
+    expect(last.open && !last.hidden).toBe(true);
+
+    type("no such benchmark");
+    expect(areas.every((area) => area.hidden)).toBe(true);
+    expect(none.hidden).toBe(false);
+    expect(none.textContent).toBe("No benchmarks match.");
+
+    type("");
+    expect(none.hidden).toBe(true);
+    expect(document.querySelectorAll("#bench-body [hidden]")).toHaveLength(0);
+    expect(mine.open).toBe(true);
+    expect(areas.filter((area) => area.open)).toEqual([mine]);
+    mine.open = false;
   });
 
   test("shows the size section beside the tests, with a row per file", () => {
@@ -710,6 +760,63 @@ const renderData = (data: Partial<Omit<ReportData, "config">>) =>
   page({ meta: null, tests: null, benchmarks: null, sizes: null, ...data }).document;
 const textOf = (doc: Document, selector: string) =>
   doc.querySelector(selector)?.textContent?.replace(/\s+/g, " ").trim();
+
+const file = (path: string, state: "passed" | "failed" = "passed", project = "") => ({
+  path,
+  project,
+  state,
+  errors: [],
+  tests: [{ name: "t", suites: [], state, errors: state === "failed" ? ["boom"] : [] }],
+});
+const folders = (doc: Document) =>
+  [...doc.querySelectorAll("#tests details.folder")].map((folder) => ({
+    name: folder.querySelector(":scope > summary .folder-name")?.textContent,
+    count: folder.querySelector(":scope > summary .folder-count")?.textContent,
+    open: (folder as HTMLDetailsElement).open,
+    parent: folder.parentElement?.closest("details.folder")?.querySelector("summary .folder-name")
+      ?.textContent,
+  }));
+
+describe("test folders", () => {
+  test("nests folders, joins single-child chains, and keeps root files outside any folder", () => {
+    const doc = renderData({
+      tests: testsReport(
+        [
+          file("root.test.ts"),
+          file("src/a/one.test.ts"),
+          file("src/a/two.test.ts", "failed"),
+          file("src/b/c/d/three.test.ts"),
+          file("e2e/four.test.ts"),
+        ],
+        []
+      ),
+    });
+    expect(folders(doc)).toEqual([
+      { name: "src/", count: "3 tests, 1 failing", open: false, parent: undefined },
+      { name: "a/", count: "2 tests, 1 failing", open: false, parent: "src/" },
+      { name: "b/c/d/", count: "1 test", open: false, parent: "src/" },
+      { name: "e2e/", count: "1 test", open: false, parent: undefined },
+    ]);
+    expect(
+      [...doc.querySelectorAll("#tests .suite > .strip .name")].map((n) => n.textContent)
+    ).toEqual(["root.test.ts"]);
+    expect(doc.querySelectorAll("#tests .strip")).toHaveLength(5);
+  });
+
+  test("labels a file with its project when the run had several", () => {
+    const doc = renderData({
+      tests: testsReport(
+        [file("tests/a.test.ts", "passed", "web"), file("tests/b.test.ts", "passed", "api")],
+        []
+      ),
+    });
+    expect(folders(doc)).toHaveLength(1);
+    expect([...doc.querySelectorAll("#tests .strip .name")].map((n) => n.textContent)).toEqual([
+      "[web] a.test.ts",
+      "[api] b.test.ts",
+    ]);
+  });
+});
 
 describe("errors outside tests and benchmarks", () => {
   test("tests that all pass don't make the headline claim a clean run", () => {
