@@ -53,6 +53,69 @@ const versus = (name: string, own: number, other: number) => ({
   ].toSorted((a, b) => b.hz - a.hz),
 });
 
+/**
+ * Each task's total time per operation in microseconds, so the numbers read as times.
+ */
+const withBaseline = (
+  name: string,
+  baseline: number | null,
+  own: number,
+  other: number,
+  errors: { own?: number; floor?: number } = {}
+) => ({
+  name: `Scenario > ${name}`,
+  tasks: [
+    ...(baseline === null ? [] : [["baseline", baseline] as [string, number]]),
+    ["yugajs", own] as [string, number],
+    ["other", other] as [string, number],
+  ]
+    .map(([task, micros]) => ({
+      name: task,
+      hz: 1e6 / micros,
+      rme:
+        task === "yugajs" ? (errors.own ?? 0.1) : task === "baseline" ? (errors.floor ?? 0.1) : 0.1,
+      mean: micros / 1e3,
+      p99: micros / 1e3,
+      samples: 10,
+      rank: 1,
+    }))
+    .toSorted((a, b) => b.hz - a.hz),
+});
+
+const cardsWith = (
+  options: Parameters<typeof resolveOptions>[0],
+  ...scenarios: ReturnType<typeof withBaseline>[]
+) => {
+  const benchmarks: BenchmarksReport = {
+    schema: "vitest-report/benchmarks",
+    version: 1,
+    date: "2026-01-01T00:00:00.000Z",
+    files: [
+      {
+        path: "bench/a.bench.ts",
+        project: "",
+        state: "passed",
+        errors: [],
+        tests: scenarios.map((scenario) => ({
+          name: scenario.name,
+          suites: ["Scenario"],
+          state: "passed" as const,
+          errors: [],
+          benchmarks: [scenario],
+        })),
+      },
+    ],
+    unhandledErrors: [],
+  };
+  return page({ meta: null, tests: null, benchmarks, sizes: null }, options).document;
+};
+
+/**
+ * With the `floor` option set to the task named `baseline`.
+ */
+const cardsOf = (...scenarios: ReturnType<typeof withBaseline>[]) =>
+  cardsWith({ floor: "baseline" }, ...scenarios);
+
 describe("the report page", () => {
   const { document } = page(reference, {
     title: "yugajs",
@@ -91,12 +154,24 @@ describe("the report page", () => {
     expect(document.querySelector("#test-failures")).toBeNull();
   });
 
+  test("groups the test files into collapsed folders by their relative path", () => {
+    const folders = [...document.querySelectorAll("#tests details.folder")];
+    expect(folders).toHaveLength(1);
+    expect((folders[0] as HTMLDetailsElement).open).toBe(false);
+    // NOTE: "tests" only holds "unit", so the two join.
+    expect(folders[0]?.querySelector("summary .folder-name")?.textContent).toBe("tests/unit/");
+    expect(folders[0]?.querySelectorAll(".folder-body > .strip")).toHaveLength(3);
+    expect(text("#tests .folder-body .strip .name")).toBe("api.test.ts");
+    expect(document.querySelector("#tests .strip .name")?.getAttribute("title")).toBe(
+      "tests/unit/api.test.ts"
+    );
+  });
+
   test("renders one benchmark area per top-level describe with a card per scenario", () => {
     const scenarios = reference.benchmarks.files.flatMap((file) =>
       file.tests.flatMap((entry) => entry.benchmarks)
     );
     expect(document.querySelectorAll("#bench-body .card")).toHaveLength(scenarios.length);
-    expect(text("#bench-body .area header p")).toMatch(/^yugajs is fastest in \d+ of \d+$/);
     const card = document.querySelector("#bench-body .card")!;
     const rates = [...card.querySelectorAll(".bars li")].map((row) =>
       row.querySelector(".bar i")!.getAttribute("style")
@@ -112,24 +187,62 @@ describe("the report page", () => {
     expect((document.getElementById("benchmarks") as HTMLElement).hidden).toBe(false);
   });
 
-  test("filtering moves matches to the front and grays out the rest, hiding nothing", () => {
+  test("benchmark sections render collapsed, with a title and a summary line", () => {
+    const areas = [...document.querySelectorAll("#bench-body details.area")];
+    expect(areas.length).toBeGreaterThan(1);
+    for (const area of areas) {
+      expect((area as HTMLDetailsElement).open).toBe(false);
+      expect(area.querySelector("summary h3")?.textContent).toBeTruthy();
+      expect(area.querySelector("summary .area-summary")?.textContent).toBeTruthy();
+    }
+    expect(text("#bench-body summary .area-summary")).toMatch(/^yugajs is fastest in \d+ of \d+$/);
+    expect(document.querySelector("label[for=filter]")?.textContent).toBe("Search benchmarks");
+  });
+
+  test("searching opens matching sections, hides the rest and restores them when cleared", () => {
     const filter = document.getElementById("filter") as HTMLInputElement;
-    const cards = document.querySelectorAll("#bench-body .card").length;
-    const areas = [...document.querySelectorAll("#bench-body .area")];
+    const type = (value: string) => {
+      filter.value = value;
+      filter.dispatchEvent(new document.defaultView!.Event("input"));
+    };
+    const areas = [...document.querySelectorAll<HTMLDetailsElement>("#bench-body details.area")];
+    const verdict = document.getElementById("verdict")!.textContent;
     const last = areas.at(-1)!;
     const scenario = last.querySelector(".card:last-child h4")!.textContent!;
+    const none = document.getElementById("bench-none") as HTMLElement;
 
-    filter.value = scenario;
-    filter.dispatchEvent(new document.defaultView!.Event("input"));
-    expect(document.querySelectorAll("#bench-body .card")).toHaveLength(cards);
-    expect(document.querySelector("#bench-body .area")).toBe(last);
-    expect(last.querySelector(".card h4")?.textContent).toBe(scenario);
-    expect(last.querySelector(".card")?.classList.contains("dim")).toBe(false);
-    expect(areas[0]?.classList.contains("dim")).toBe(true);
+    // A section the reader opened by hand stays open once the search is cleared.
+    const mine = areas[0]!;
+    mine.querySelector("summary")!.dispatchEvent(new document.defaultView!.Event("click"));
+    mine.open = true;
 
-    filter.value = "";
-    filter.dispatchEvent(new document.defaultView!.Event("input"));
-    expect(document.querySelectorAll("#bench-body .dim")).toHaveLength(0);
+    type(scenario.toUpperCase());
+    expect(last.open).toBe(true);
+    expect(last.hidden).toBe(false);
+    const visible = [...last.querySelectorAll<HTMLElement>(".card")].filter((card) => !card.hidden);
+    expect(visible.map((card) => card.querySelector("h4")?.textContent)).toContain(scenario);
+    expect(areas.filter((area) => area.hidden)).toHaveLength(areas.length - 1);
+    expect(mine.hidden).toBe(true);
+    expect(none.hidden).toBe(true);
+    expect(document.getElementById("verdict")!.textContent).toBe(verdict);
+
+    // A library (task) name and a section name match too.
+    type("YUGAJS");
+    expect(areas.every((area) => !area.hidden && area.open)).toBe(true);
+    type(last.querySelector("summary h3")!.textContent!.toLowerCase());
+    expect(last.open && !last.hidden).toBe(true);
+
+    type("no such benchmark");
+    expect(areas.every((area) => area.hidden)).toBe(true);
+    expect(none.hidden).toBe(false);
+    expect(none.textContent).toBe("No benchmarks match.");
+
+    type("");
+    expect(none.hidden).toBe(true);
+    expect(document.querySelectorAll("#bench-body [hidden]")).toHaveLength(0);
+    expect(mine.open).toBe(true);
+    expect(areas.filter((area) => area.open)).toEqual([mine]);
+    mine.open = false;
   });
 
   test("shows the size section beside the tests, with a row per file", () => {
@@ -342,6 +455,250 @@ describe("partial reports", () => {
     ]);
   });
 
+  describe("a scenario with a baseline task", () => {
+    test("compares net times per operation, not totals", () => {
+      // NOTE: 1100 µs against 1150 µs is a tie, 100 µs against 150 µs net of a 1000 µs floor is 1.5×.
+      const document = cardsOf(withBaseline("net", 1000, 1100, 1150));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "1.5× faster than other, net of the harness floor"
+      );
+      expect(document.querySelector(".card .ratio")?.className).toBe("ratio ahead");
+    });
+
+    test("without the floor option a task named baseline is an ordinary task", () => {
+      const document = cardsWith({}, withBaseline("off", 1000, 1100, 1150));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe("1.1× slower than baseline");
+      expect(document.querySelector(".card li.floor")).toBeNull();
+      expect(
+        [...document.querySelectorAll(".card .lib")].map((lib) => lib.getAttribute("title"))
+      ).toEqual(["baseline", "yugajs", "other"]);
+      const wide = cardsWith({}, withBaseline("off", 1000, 1100, 2000));
+      expect(wide.querySelector(".card .ratio")?.textContent).toBe("1.1× slower than baseline");
+      expect(wide.querySelector("li.best")?.getAttribute("data-task")).toBe("baseline");
+    });
+
+    test("another floor name leaves a task named baseline alone", () => {
+      const document = cardsWith({ floor: "empty" }, withBaseline("named", 1000, 1100, 1150));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe("1.1× slower than baseline");
+    });
+
+    test("the floor option names the task, whatever it is called", () => {
+      const scenario = withBaseline("renamed", 1000, 1100, 1150);
+      scenario.tasks.find((task) => task.name === "baseline")!.name = "empty";
+      const document = cardsWith({ floor: "empty" }, scenario);
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "1.5× faster than other, net of the harness floor"
+      );
+      expect(document.querySelector(".card li.floor")?.getAttribute("data-task")).toBe("empty");
+    });
+
+    test("without the baseline the same totals are a tie", () => {
+      const document = cardsOf(withBaseline("raw", null, 1100, 1150));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe("About as fast as other");
+    });
+
+    test("a slower subject is reported as slower by net time", () => {
+      const document = cardsOf(withBaseline("slow", 1000, 1300, 1100));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "3.0× slower than other, net of the harness floor"
+      );
+    });
+
+    test("tasks all within noise of the baseline are at the harness floor", () => {
+      // NOTE: Net 5 µs and 8 µs of a 1000 µs floor, under the 2% noise (20 µs).
+      const document = cardsOf(withBaseline("floor", 1000, 1005, 1008));
+      const ratio = document.querySelector(".card .ratio")!;
+      expect(ratio.textContent).toBe("At the harness floor");
+      expect(ratio.className).toBe("ratio even");
+    });
+
+    test("a task faster than the baseline is clamped, not infinite or negative", () => {
+      const document = cardsOf(withBaseline("clamped", 1000, 990, 1500));
+      // NOTE: yugajs's net time clamps to the 20 µs noise, other's is 500 µs.
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "at least 25× faster than other, net of the harness floor"
+      );
+    });
+
+    test("a clamp by a noisy floor is a lower bound too, not an exact factor", () => {
+      // NOTE: Floor error 500 µs: yugajs's 100 µs net clamps to about 501 µs, other's 1000 µs net does not.
+      const document = cardsOf(withBaseline("noisy floor", 1000, 1100, 2000, { floor: 50 }));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "at least 2.0× faster than other, net of the harness floor"
+      );
+    });
+
+    test("without a subject, a clamped leader is a lower bound", () => {
+      const document = cardsWith(
+        { subject: false, floor: "baseline" },
+        withBaseline("lead", 1000, 990, 1500)
+      );
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "yugajs leads, at least 25× ahead of other, net of the harness floor"
+      );
+    });
+
+    test("the baseline is labeled, never the rival, and never counted", () => {
+      const document = cardsOf(
+        withBaseline("net", 1000, 1100, 1150),
+        withBaseline("floor", 1000, 1005, 1008)
+      );
+      const rows = [...document.querySelectorAll(".card")[0]!.querySelectorAll(".bars li")];
+      expect(rows.map((row) => row.querySelector(".lib")?.textContent)).toEqual([
+        "baseline (harness floor)",
+        "yugajs",
+        "other",
+      ]);
+      expect(rows[0]?.classList.contains("floor")).toBe(true);
+      expect(document.querySelector("#verdict")?.textContent).toBe("Fastest in 1 of 1 benchmark.");
+    });
+
+    test("a slow baseline is a normal task, not the harness floor", () => {
+      // NOTE: A reference implementation named baseline, slower than the others, must not turn
+      // their net times negative.
+      const document = cardsOf(withBaseline("slow baseline", 2000, 1000, 1100));
+      const ratio = document.querySelector(".card .ratio")!;
+      expect(ratio.textContent).toBe("1.1× faster than other");
+      const rows = [...document.querySelectorAll(".card .bars li")];
+      expect(rows.map((row) => row.querySelector(".lib")?.textContent)).toEqual([
+        "yugajs",
+        "other",
+        "baseline",
+      ]);
+      expect(rows.some((row) => row.classList.contains("floor"))).toBe(false);
+    });
+
+    test("a baseline within noise of the fastest is still the floor", () => {
+      const document = cardsOf(withBaseline("tied", 1000, 990, 1030));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "About as fast as other, net of the harness floor"
+      );
+      expect(document.querySelector(".card li.floor")).not.toBeNull();
+    });
+
+    test("a noisy subject is not reported as a big factor from net times", () => {
+      // NOTE: Net 30 µs ±309 µs against 100 µs is noise, not "3.3× faster".
+      const document = cardsOf(withBaseline("noisy", 1000, 1030, 1100, { own: 30 }));
+      const text = document.querySelector(".card .ratio")?.textContent;
+      expect(text).not.toContain("3.3×");
+      expect(text).toBe("About as fast as other, net of the harness floor");
+      expect(document.querySelector(".card .ratio")?.className).toBe("ratio even");
+    });
+
+    test("a noisy subject within the floor's noise is at the harness floor", () => {
+      const document = cardsOf(withBaseline("noisy floor", 1000, 1100, 1005, { own: 30 }));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe("At the harness floor");
+    });
+
+    test("a noisy baseline does not make two clearly different tasks a tie", () => {
+      // NOTE: The baseline's 500 µs error cancels out of the difference of the net times.
+      const scenario = withBaseline("noisy baseline", 1000, 1100, 2000);
+      scenario.tasks.find((task) => task.name === "baseline")!.rme = 50;
+      const document = cardsOf(scenario);
+      const text = document.querySelector(".card .ratio")?.textContent;
+      expect(text).not.toContain("About as fast");
+      expect(text).toContain("net of the harness floor");
+    });
+
+    test("without a subject, the lead is net of the floor and ties read as ties", () => {
+      const lead = cardsWith(
+        { subject: false, floor: "baseline" },
+        withBaseline("a", 1000, 1100, 1300)
+      );
+      expect(lead.querySelector(".card .ratio")?.textContent).toBe(
+        "yugajs leads, 3.0× ahead of other, net of the harness floor"
+      );
+      const tie = cardsWith(
+        { subject: false, floor: "baseline" },
+        withBaseline("b", 1000, 1100, 1101)
+      );
+      expect(tie.querySelector(".card .ratio")?.textContent).toBe(
+        "yugajs is about as fast as other, net of the harness floor"
+      );
+    });
+
+    test("the verdict counts a noise tie like the old tie, by which side is ahead", () => {
+      const document = cardsOf(
+        withBaseline("tie ahead", 1000, 1100, 1101),
+        withBaseline("tie behind", 1000, 1101, 1100),
+        withBaseline("lead", 1000, 1100, 1500),
+        withBaseline("loss", 1000, 1500, 1100)
+      );
+      const ratios = [...document.querySelectorAll(".card .ratio")].map((r) => r.className);
+      expect(ratios).toEqual(["ratio even", "ratio even", "ratio ahead", "ratio behind"]);
+      expect(document.querySelector("#verdict")?.textContent).toBe("Fastest in 2 of 4 benchmarks.");
+    });
+
+    test("a noisy faster task is never ordered behind a quiet slower one by the clamp", () => {
+      // NOTE: yugajs clamps to its 298 µs noise, other nets 100 µs. The clamp stops at other's net.
+      const document = cardsOf(withBaseline("noisy", 1000, 990, 1100, { own: 30 }));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "About as fast as other, net of the harness floor"
+      );
+      expect(document.querySelector("#verdict")?.textContent).toBe("Fastest in 1 of 1 benchmark.");
+      expect(document.querySelector(".card li.best")?.getAttribute("data-task")).toBe("yugajs");
+      const widths = [...document.querySelectorAll(".card .bar i")].map((bar) =>
+        bar.getAttribute("style")
+      );
+      expect(widths).toEqual(["width: 100.0%", "width: 0.0%", "width: 100.0%"]);
+    });
+
+    test("a broken contender is left out, never NaN", () => {
+      const scenario = withBaseline("broken", 1000, 1100, 1500);
+      scenario.tasks.push({ ...scenario.tasks[0]!, name: "zero", hz: 0, rme: 0 });
+      scenario.tasks.push({ ...scenario.tasks[0]!, name: "nan", hz: 1000, rme: Number.NaN });
+      scenario.tasks.push({ ...scenario.tasks[0]!, name: "inf", hz: Number.POSITIVE_INFINITY });
+      const document = cardsOf(scenario);
+      // NOTE: The raw rate column still prints what the data holds, the comparison never does.
+      const texts = [...document.querySelectorAll(".card .ratio, .card .lib")].flatMap((node) => [
+        node.textContent,
+        node.getAttribute("title"),
+      ]);
+      expect(texts.join("|")).not.toMatch(/NaN|Infinity/);
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "5.0× faster than other, net of the harness floor"
+      );
+    });
+
+    test("the floor row is never best, the fastest net contender is, and bars scale by net", () => {
+      const document = cardsOf(withBaseline("bars", 1000, 1100, 1300));
+      const rows = [...document.querySelectorAll(".card .bars li")];
+      const bySpeed = (name: string) => rows.find((row) => row.getAttribute("data-task") === name)!;
+      expect(bySpeed("baseline").classList.contains("best")).toBe(false);
+      expect(bySpeed("yugajs").classList.contains("best")).toBe(true);
+      expect(bySpeed("other").classList.contains("best")).toBe(false);
+      const width = (name: string) => bySpeed(name).querySelector("i")!.getAttribute("style");
+      expect(width("baseline")).toBe("width: 0.0%");
+      expect(width("yugajs")).toBe("width: 100.0%");
+      expect(width("other")).toBe("width: 33.3%");
+    });
+
+    test("the lib title keeps the full name and the net time per operation", () => {
+      const document = cardsOf(
+        withBaseline("title", 1000, 1100, 1300),
+        withBaseline("floor", 1000, 1005, 1300)
+      );
+      const cards = [...document.querySelectorAll(".card")];
+      const title = (card: number, name: string) =>
+        cards[card]!.querySelector(`li[data-task="${name}"] .lib`)?.getAttribute("title");
+      expect(title(0, "yugajs")).toBe("yugajs: 100000.0 ns net per operation");
+      expect(title(1, "yugajs")).toBe("yugajs: ≤ 20000.0 ns net per operation");
+      expect(title(0, "baseline")).toBe("baseline (harness floor)");
+    });
+
+    test("a baseline alone, or with a non-finite rate, leaves the scenario unchanged", () => {
+      const alone = withBaseline("alone", 1000, 1100, 1150);
+      alone.tasks = alone.tasks.filter((task) => task.name === "baseline");
+      expect(cardsOf(alone).querySelector(".card .ratio")?.textContent).toBe("Single benchmark");
+
+      const broken = withBaseline("broken", 1000, 1100, 1150);
+      broken.tasks.find((task) => task.name === "baseline")!.hz = 0;
+      expect(cardsOf(broken).querySelector(".card .ratio")?.textContent).toBe(
+        "About as fast as other"
+      );
+    });
+  });
+
   test("a test-only report hides the benchmarks section", () => {
     const { document } = page({
       meta: null,
@@ -403,6 +760,107 @@ const renderData = (data: Partial<Omit<ReportData, "config">>) =>
   page({ meta: null, tests: null, benchmarks: null, sizes: null, ...data }).document;
 const textOf = (doc: Document, selector: string) =>
   doc.querySelector(selector)?.textContent?.replace(/\s+/g, " ").trim();
+
+const file = (path: string, state: "passed" | "failed" = "passed", project = "") => ({
+  path,
+  project,
+  state,
+  errors: [],
+  tests: [{ name: "t", suites: [], state, errors: state === "failed" ? ["boom"] : [] }],
+});
+const folders = (doc: Document) =>
+  [...doc.querySelectorAll("#tests details.folder")].map((folder) => ({
+    name: folder.querySelector(":scope > summary .folder-name")?.textContent,
+    count: folder.querySelector(":scope > summary .folder-count")?.textContent,
+    open: (folder as HTMLDetailsElement).open,
+    parent: folder.parentElement?.closest("details.folder")?.querySelector("summary .folder-name")
+      ?.textContent,
+  }));
+
+describe("test folders", () => {
+  test("nests folders, joins single-child chains, and keeps root files outside any folder", () => {
+    const doc = renderData({
+      tests: testsReport(
+        [
+          file("root.test.ts"),
+          file("src/a/one.test.ts"),
+          file("src/a/two.test.ts", "failed"),
+          file("src/b/c/d/three.test.ts"),
+          file("e2e/four.test.ts"),
+        ],
+        []
+      ),
+    });
+    expect(folders(doc)).toEqual([
+      { name: "src/", count: "3 tests, 1 failing", open: true, parent: undefined },
+      { name: "a/", count: "2 tests, 1 failing", open: true, parent: "src/" },
+      { name: "b/c/d/", count: "1 test", open: false, parent: "src/" },
+      { name: "e2e/", count: "1 test", open: false, parent: undefined },
+    ]);
+    expect(
+      [...doc.querySelectorAll("#tests .suite > .strip .name")].map((n) => n.textContent)
+    ).toEqual(["root.test.ts"]);
+    expect(doc.querySelectorAll("#tests .strip")).toHaveLength(5);
+  });
+
+  test("labels a file with its project when the run had several", () => {
+    const doc = renderData({
+      tests: testsReport(
+        [file("tests/a.test.ts", "passed", "web"), file("tests/b.test.ts", "passed", "api")],
+        []
+      ),
+    });
+    expect(folders(doc)).toHaveLength(1);
+    expect([...doc.querySelectorAll("#tests .strip .name")].map((n) => n.textContent)).toEqual([
+      "[web] a.test.ts",
+      "[api] b.test.ts",
+    ]);
+  });
+});
+
+describe("failing folders", () => {
+  test("a file that failed to load marks its folder and the parents, and opens them", () => {
+    const doc = renderData({
+      tests: testsReport(
+        [
+          file("src/a/ok.test.ts"),
+          file("src/c/ok.test.ts"),
+          fileOf("src/a/b/broken.test.ts", ["SyntaxError"], []),
+          file("e2e/fine.test.ts"),
+        ],
+        []
+      ),
+    });
+    expect(folders(doc)).toEqual([
+      { name: "src/", count: "2 tests, 1 file failed", open: true, parent: undefined },
+      { name: "a/", count: "1 test, 1 file failed", open: true, parent: "src/" },
+      { name: "b/", count: "0 tests, 1 file failed", open: true, parent: "a/" },
+      { name: "c/", count: "1 test", open: false, parent: "src/" },
+      { name: "e2e/", count: "1 test", open: false, parent: undefined },
+    ]);
+    expect(doc.querySelector("#tests .folder-count .fail")?.textContent).toBe("1 file failed");
+  });
+
+  test("failing tests and a broken file combine, and the folder starts open", () => {
+    const doc = renderData({
+      tests: testsReport(
+        [
+          file("tests/a.test.ts", "failed"),
+          fileOf("tests/b.test.ts", ["Error: afterAll"], [passing("one")]),
+        ],
+        []
+      ),
+    });
+    expect(folders(doc)).toEqual([
+      {
+        name: "tests/",
+        count: "2 tests, 1 failing · 1 file failed",
+        open: true,
+        parent: undefined,
+      },
+    ]);
+  });
+});
 
 describe("errors outside tests and benchmarks", () => {
   test("tests that all pass don't make the headline claim a clean run", () => {
@@ -675,6 +1133,48 @@ describe("profiles", () => {
     );
     expect(document.getElementById("flame")?.hasAttribute("open")).toBe(true);
     expect(document.querySelector('#flame-tasks [aria-pressed="true"]')?.textContent).toBe("other");
+  });
+
+  test("a #profile= link opens the closed section around its row, and keeps it open", () => {
+    const { document, window } = page(
+      { meta: null, tests: null, benchmarks, sizes: null, profiles },
+      {},
+      "http://localhost/#profile=Scenario%20%3E%20parse/other"
+    );
+    const area = document.querySelector<HTMLDetailsElement>("details[data-area]")!;
+    expect(area.open).toBe(true);
+    expect(document.getElementById("flame")?.hasAttribute("open")).toBe(true);
+    // NOTE: A search hides the sections, clearing it keeps the opened one open.
+    const filter = document.getElementById("filter") as HTMLInputElement;
+    const type = (value: string) => {
+      filter.value = value;
+      filter.dispatchEvent(new window.Event("input") as unknown as Event);
+    };
+    type("nothing matches this");
+    expect(area.hidden).toBe(true);
+    type("");
+    expect(area.hidden).toBe(false);
+    expect(area.open).toBe(true);
+  });
+
+  test("a #profile= link clears a search that hid its row, and closing returns focus to it", () => {
+    const { document, window } = page(
+      { meta: null, tests: null, benchmarks, sizes: null, profiles },
+      {},
+      "http://localhost/"
+    );
+    const filter = document.getElementById("filter") as HTMLInputElement;
+    filter.value = "nothing matches this";
+    filter.dispatchEvent(new window.Event("input") as unknown as Event);
+    const area = document.querySelector<HTMLDetailsElement>("details[data-area]")!;
+    expect(area.hidden).toBe(true);
+    window.location.hash = "#profile=Scenario%20%3E%20parse/other";
+    window.dispatchEvent(new window.Event("hashchange"));
+    expect(filter.value).toBe("");
+    expect(area.hidden).toBe(false);
+    expect(area.open).toBe(true);
+    document.getElementById("flame-close")!.click();
+    expect(document.activeElement).toBe(document.querySelector('.flame-row[data-task="other"]'));
   });
 
   test("an unknown #profile= link opens nothing", () => {

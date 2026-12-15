@@ -64,6 +64,18 @@ export interface VitestReportOptions {
    */
   subject?: string | false;
   /**
+   * The `bench()` name of the task that measures the harness's own cost, e.g. `"baseline"` for
+   * `bench("baseline", () => {})`: an empty function run the same way as the others. A scenario
+   * with a task of this name is compared by net time per operation (`1 / hz` minus the floor's),
+   * the floor row is labeled "harness floor", and the page says "At the harness floor" when every
+   * task is within noise of it. The task must be the fastest in its scenario or within noise of it,
+   * otherwise it is an ordinary task. Off by default: a task named `baseline` is an ordinary task
+   * unless named here.
+   *
+   * @default Not set, every scenario is compared by `hz`.
+   */
+  floor?: string;
+  /**
    * Colors, as CSS variables. Light and dark mode both follow them.
    */
   theme?: ThemeOptions;
@@ -134,6 +146,7 @@ export const IGAN_THEME: Required<ThemeOptions> = {
 export interface PageConfig {
   title: string;
   subject: string | null;
+  floor: string | null;
   theme: Required<ThemeOptions>;
   logo: { src: string; alt: string; href: string | null } | null;
   links: ReportLink[];
@@ -265,6 +278,7 @@ export const resolveOptions = (
     page: {
       title,
       subject: options.subject === false ? null : (options.subject ?? pkg.name ?? null),
+      floor: options.floor || null,
       theme: themeOf(options.theme),
       logo,
       links: (options.links ?? []).flatMap(({ label, href }) => {

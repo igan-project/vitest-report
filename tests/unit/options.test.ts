@@ -67,6 +67,13 @@ describe("resolveOptions", () => {
     expect(page.descriptions.tests).toMatch(/one test/);
   });
 
+  test("the floor is off unless named", () => {
+    const root = project({ name: "my-lib" });
+    expect(resolveOptions({}, root, {}).page.floor).toBeNull();
+    expect(resolveOptions({ floor: "" }, root, {}).page.floor).toBeNull();
+    expect(resolveOptions({ floor: "baseline" }, root, {}).page.floor).toBe("baseline");
+  });
+
   test("without package.json falls back to generic values and GitHub Actions' repository", () => {
     const root = mkdtempSync(join(tmpdir(), "vitest-report-"));
     const { page } = resolveOptions({}, root, { GITHUB_REPOSITORY: "o/r" });

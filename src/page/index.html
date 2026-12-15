@@ -224,17 +224,55 @@
         align-items: start;
         padding: 9px 0;
       }
-      .strip + .strip {
+      .strip + .strip,
+      .folder + .strip {
         border-top: 1px solid var(--rule);
+      }
+      .folder {
+        border-top: 1px solid var(--rule);
+      }
+      .suite > .folder:first-child,
+      .folder-body > .folder:first-child {
+        border-top: 0;
+      }
+      .folder > summary {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 2px 16px;
+        padding: 9px 0;
+        font-size: 14px;
+        cursor: pointer;
+        list-style: none;
+      }
+      .folder-name {
+        overflow-wrap: anywhere;
+      }
+      .folder-count {
+        color: var(--soft);
+      }
+      .folder-count .fail {
+        color: var(--fail);
+      }
+      .folder-body {
+        margin-left: 5px;
+        padding-left: 14px;
+        border-left: 1px solid var(--rule);
+      }
+      .sr {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
       }
       .strip .name {
         overflow: hidden;
         font-size: 14px;
         text-overflow: ellipsis;
         white-space: nowrap;
-      }
-      .strip .name span {
-        color: var(--soft);
       }
       .strip .total {
         color: var(--soft);
@@ -313,6 +351,7 @@
       .area {
         margin-top: 36px;
       }
+      .area > summary,
       .area header {
         display: flex;
         flex-wrap: wrap;
@@ -321,6 +360,42 @@
         gap: 4px 16px;
         margin-bottom: 10px;
       }
+      .area > summary {
+        margin: 0;
+        padding: 10px 0;
+        border-bottom: 1px solid var(--rule);
+        cursor: pointer;
+        list-style: none;
+      }
+      .area[open] > summary {
+        margin-bottom: 12px;
+      }
+      .area > summary::-webkit-details-marker,
+      .folder > summary::-webkit-details-marker {
+        display: none;
+      }
+      .area > summary h3::before,
+      .folder > summary .folder-name::before {
+        content: "";
+        display: inline-block;
+        width: 0.7em;
+        height: 0.7em;
+        margin-right: 0.55em;
+        background: var(--soft);
+        clip-path: polygon(15% 0, 100% 50%, 15% 100%);
+        vertical-align: -0.02em;
+        transition: transform 0.12s;
+      }
+      .area[open] > summary h3::before,
+      .folder[open] > summary .folder-name::before {
+        transform: rotate(90deg);
+      }
+      .area > summary:focus-visible,
+      .folder > summary:focus-visible {
+        outline: 2px solid var(--highlight);
+        outline-offset: 2px;
+      }
+      .area .area-summary,
       .area header p {
         margin: 0;
         color: var(--soft);
@@ -413,13 +488,6 @@
       }
       .bars li.best .ops {
         font-weight: 600;
-      }
-      .card.dim,
-      .area.dim {
-        opacity: 0.35;
-      }
-      .area.dim .card.dim {
-        opacity: 1;
       }
       .empty {
         padding: 28px;
@@ -802,16 +870,18 @@
         <h2>Benchmarks</h2>
         <div class="tools">
           <p class="lede" id="bench-lede" style="margin: 0"></p>
+          <label class="sr" for="filter">Search benchmarks</label>
           <input
             class="filter"
             id="filter"
             type="search"
-            placeholder="Filter scenarios"
-            aria-label="Filter scenarios"
+            placeholder="Search benchmarks"
+            autocomplete="off"
           />
         </div>
         <div id="bench-failed"></div>
         <div id="bench-body"></div>
+        <p class="empty" id="bench-none" hidden>No benchmarks match.</p>
       </section>
     </main>
     <footer id="footer"></footer>

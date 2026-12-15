@@ -42,8 +42,118 @@ const ops = (value: number): string =>
 const plural = (count: number, word: string): string =>
   `${count.toLocaleString("en")} ${word}${count === 1 ? "" : "s"}`;
 const kb = (bytes: number): string => `${(bytes / 1000).toFixed(2)} kB`;
+/**
+ * A scenario's floor: the task that measures the harness's own cost (the `floor` option) and its
+ * time per operation, in seconds.
+ */
+interface Floor {
+  baseline: BenchmarkTask;
+  time: number;
+}
+
+/**
+ * Whether a task has a usable rate and margin of error. A broken task (zero or non-finite `hz` or
+ * `rme`) is never compared by net time.
+ */
+export const usable = (task: BenchmarkTask): boolean =>
+  task.hz > 0 && Number.isFinite(task.hz) && Number.isFinite(task.rme);
+
+/**
+ * A task's time per operation in seconds and its absolute error, its time times its margin of
+ * error.
+ */
+const errorOf = (task: BenchmarkTask): number => (1 / task.hz) * (task.rme / 100);
+
+/**
+ * The net time below which a task is indistinguishable from the floor: the baseline's absolute
+ * error plus the task's own (net time magnifies both), or 2% of the baseline's time if larger.
+ */
+export const noiseOf = (task: BenchmarkTask, floor: Floor): number =>
+  Math.max(errorOf(floor.baseline) + errorOf(task), floor.time * 0.02);
+
+/**
+ * The floor of a scenario's tasks, or null when `name` is unset or the scenario has no usable task
+ * of that name (then nothing about the scenario changes). The named task is the floor only when it
+ * is the fastest task or within noise of it, otherwise it is a slow reference implementation and
+ * stays a normal task.
+ */
+export const floorOf = (tasks: BenchmarkTask[], name: string | null | undefined): Floor | null => {
+  if (!name) return null;
+  const baseline = tasks.find((task) => task.name === name);
+  if (!baseline || !usable(baseline)) return null;
+  const floor = { baseline, time: 1 / baseline.hz };
+  const fastest = tasks.every(
+    (task) =>
+      task === baseline || !usable(task) || 1 / task.hz - floor.time >= -noiseOf(task, floor)
+  );
+  return fastest ? floor : null;
+};
+
+/**
+ * Whether a task's net time is at or below its noise, so it is clamped to it.
+ */
+export const clamped = (task: BenchmarkTask, floor: Floor): boolean =>
+  1 / task.hz - floor.time <= noiseOf(task, floor);
+
+/**
+ * The net time per operation in seconds of each task, its time minus the baseline's. Clamped to the
+ * task's noise so a task at or below the floor has a finite speed, and never reads faster than the
+ * noise allows.
+ *
+ * NOTE: Each task has its own noise, so clamping alone could reorder two tasks: a noisy fast one
+ * clamps to a larger net than a quiet slower one. The order of tasks always comes from the raw `1 /
+ * hz`, so the clamp goes no higher than the net of the next slower task (the nets are then never
+ * out of the raw order, and a task never reads slower than one it beats). A tie in net is then a
+ * tie by noise, and the raw order breaks it.
+ */
+export const netTimes = (tasks: BenchmarkTask[], floor: Floor): Map<BenchmarkTask, number> => {
+  const nets = new Map<BenchmarkTask, number>();
+  let slower = Number.POSITIVE_INFINITY;
+  for (const task of tasks.toSorted((a, b) => a.hz - b.hz)) {
+    slower = Math.min(Math.max(1 / task.hz - floor.time, noiseOf(task, floor)), slower);
+    nets.set(task, slower);
+  }
+  return nets;
+};
+
+/**
+ * Whether every task is within the noise of the baseline.
+ */
+export const atFloor = (tasks: BenchmarkTask[], floor: Floor): boolean =>
+  tasks.every((task) => task === floor.baseline || clamped(task, floor));
+
+/**
+ * Whether two tasks' net times differ by no more than their own errors added, or 2% of the floor's
+ * time if that is more. The baseline's error is not counted: it moves both net times the same way,
+ * so it cancels out of their difference.
+ */
+export const tiedByNoise = (
+  a: BenchmarkTask,
+  b: BenchmarkTask,
+  floor: Floor,
+  nets: Map<BenchmarkTask, number>
+): boolean => {
+  return (
+    Math.abs(nets.get(a)! - nets.get(b)!) <= Math.max(errorOf(a) + errorOf(b), floor.time * 0.02)
+  );
+};
+
 const times = (factor: number): string =>
   `${factor >= 10 ? factor.toFixed(0) : factor.toFixed(1)}×`;
+
+/**
+ * How a factor between a faster and a slower task reads. A clamped task's net time is only an upper
+ * bound (its true net is somewhere between 0 and the noise), so a clamped faster task makes the
+ * factor a lower bound.
+ *
+ * NOTE: A clamped slower task with an unclamped faster one (an "at most" bound) cannot reach here:
+ * the clamped net is its noise, the faster task's net is above its own noise, so the gap is under
+ * the slower task's noise minus the faster one's, which is within the errors added (or the 2% of
+ * the floor), so `tiedByNoise` already catches it. Both clamped is a tie for the same reason.
+ */
+export const bounded = (factor: number, fast: BenchmarkTask, floor: Floor | null): string => {
+  return floor && clamped(fast, floor) ? `at least ${times(factor)}` : times(factor);
+};
 
 // NOTE: Only these keys reach CSS, as custom properties set through the CSSOM, never as markup.
 const THEME_VARIABLES: Record<keyof PageConfig["theme"], string> = {
@@ -85,7 +195,10 @@ const squarify = <T extends { value: number }>(
 ): (T & Box)[] => {
   const total = items.reduce((sum, item) => sum + item.value, 0);
   const out: (T & Box)[] = [];
-  let rest = items.map((item) => ({ ...item, area: total ? (item.value / total) * w * h : 0 }));
+  let rest = items.map((item) => ({
+    ...item,
+    area: total ? (item.value / total) * w * h : 0,
+  }));
   while (rest.length && w > 0 && h > 0) {
     const side = Math.min(w, h);
     const row = [rest[0]!];
@@ -208,23 +321,64 @@ export const render = (
         `<a class="fail" href="#test-failures">${plural(broken.length, "test file")} failed to load.</a>`
       );
 
-    const strips = tests.files
-      .map((file) => {
-        const path = fileLabel(file, projects);
-        const slash = path.lastIndexOf("/") + 1;
-        const cells = file.tests
-          .map(
-            (test) =>
-              `<i class="${escape(test.state)}" title="${escape(`${fullName(test)} (${test.state})`)}"></i>`
-          )
-          .join("");
-        return `<div class="strip">
-              <div class="name" title="${escape(path)}"><span>${escape(path.slice(0, slash))}</span>${escape(path.slice(slash))}</div>
+    const strip = (file: FileEntry): string => {
+      const path = fileLabel(file, projects);
+      const base = file.path.slice(file.path.lastIndexOf("/") + 1);
+      const name = projects && file.project ? `[${file.project}] ${base}` : base;
+      const cells = file.tests
+        .map(
+          (test) =>
+            `<i class="${escape(test.state)}" title="${escape(`${fullName(test)} (${test.state})`)}"></i>`
+        )
+        .join("");
+      return `<div class="strip">
+              <div class="name" title="${escape(path)}">${escape(name)}</div>
               <div class="cells" role="img" aria-label="${escape(`${path}: ${plural(file.tests.length, "test")}`)}">${cells}</div>
               <div class="total">${file.tests.length}</div>
             </div>`;
-      })
-      .join("");
+    };
+
+    // NOTE: Files are grouped by the folders of their paths, relative to the project root. A folder
+    // whose only child is another folder joins it ("tests/unit"). A folder starts collapsed unless a
+    // test or a file inside it failed, so a failure is never hidden.
+    type Folder = { folders: Map<string, Folder>; files: FileEntry[] };
+    const root: Folder = { folders: new Map(), files: [] };
+    for (const file of tests.files) {
+      let folder = root;
+      for (const part of file.path.split("/").slice(0, -1).filter(Boolean)) {
+        if (!folder.folders.has(part)) folder.folders.set(part, { folders: new Map(), files: [] });
+        folder = folder.folders.get(part)!;
+      }
+      folder.files.push(file);
+    }
+    const within = (folder: Folder): FileEntry[] => [
+      ...folder.files,
+      ...[...folder.folders.values()].flatMap(within),
+    ];
+    const group = (folder: Folder): string =>
+      [...folder.folders]
+        .map(([first, child]) => {
+          let name = first;
+          while (!child.files.length && child.folders.size === 1) {
+            const [[next, only]] = [...child.folders] as [[string, Folder]];
+            name += `/${next}`;
+            child = only;
+          }
+          const files = within(child);
+          const inside = files.flatMap((file) => file.tests);
+          const failing = inside.filter((test) => test.state === "failed").length;
+          const unloaded = files.filter((file) => file.errors.length).length;
+          const marks = [
+            failing ? `${failing} failing` : "",
+            unloaded ? `${plural(unloaded, "file")} failed` : "",
+          ].filter(Boolean);
+          return `<details class="folder" data-folder${marks.length ? " open" : ""}>
+              <summary><span class="folder-name">${escape(name)}/</span><span class="folder-count">${plural(inside.length, "test")}${marks.length ? `, <span class="fail">${marks.join(" · ")}</span>` : ""}</span></summary>
+              <div class="folder-body">${group(child)}</div>
+            </details>`;
+        })
+        .join("") + folder.files.map(strip).join("");
+    const strips = group(root);
 
     const failures = [
       ...tests.files.flatMap((file) => [
@@ -330,33 +484,89 @@ export const render = (
     const card = (scenario: Scenario): string => {
       const { title, area, tasks } = scenario;
       const fastest = tasks[0]?.hz ?? 0;
-      const own = subject === null ? undefined : tasks.find((task) => task.name === subject);
-      const rival = tasks.find((task) => task !== own);
+      // NOTE: With the `floor` option and a task of that name, the contenders are compared by net
+      // time per call and the floor task is shown labeled, never picked as the rival or as the
+      // best. Tasks without a usable rate are left out of the comparison. Without a floor, `speed`
+      // is `hz`.
+      const floor = floorOf(tasks, config.floor);
+      const contenders = floor
+        ? tasks.filter((task) => task !== floor.baseline && usable(task))
+        : tasks;
+      const nets = floor ? netTimes(contenders, floor) : null;
+      // NOTE: `speed` is for factors and bar widths. Who is faster always comes from `hz`, which
+      // the clamped net times follow but never decide.
+      const speed = (task: BenchmarkTask): number => (nets ? 1 / nets.get(task)! : task.hz);
+      const own = subject === null ? undefined : contenders.find((task) => task.name === subject);
+      const rival = contenders
+        .filter((task) => task !== own)
+        .reduce<BenchmarkTask | undefined>(
+          (best, task) => (!best || task.hz > best.hz ? task : best),
+          undefined
+        );
+      const net = floor ? ", net of the harness floor" : "";
 
       let ratio = "";
-      if (own && rival) {
+      if (floor && contenders.length && atFloor(contenders, floor)) {
+        ratio = `<p class="ratio even">At the harness floor</p>`;
+      } else if (own && rival) {
         compared += 1;
-        const factor = own.hz / rival.hz;
-        if (factor >= 1) leads += 1;
-        // NOTE: A gap that rounds to 1.0× is within noise either way, so it's neutral, not a loss.
-        ratio =
-          times(Math.max(factor, 1 / factor)) === times(1)
-            ? `<p class="ratio even">About as fast as ${escape(rival.name)}</p>`
-            : factor >= 1
-              ? `<p class="ratio ahead">${times(factor)} faster than ${escape(rival.name)}</p>`
-              : `<p class="ratio behind">${times(1 / factor)} slower than ${escape(rival.name)}</p>`;
-      } else if (tasks.length > 1 && tasks[0] && tasks[1]) {
-        ratio = `<p class="ratio even">${escape(tasks[0].name)} leads, ${times(tasks[0].hz / tasks[1].hz)} ahead of ${escape(tasks[1].name)}</p>`;
+        const factor = speed(own) / speed(rival);
+        // NOTE: A gap that rounds to 1.0× or sits within the noise is neutral, not a loss. The tie
+        // is decided first, and a tie counts as a lead when the subject is not behind (the
+        // pre-floor rule), so the verdict agrees with the cards.
+        const tie =
+          times(Math.max(factor, 1 / factor)) === times(1) ||
+          (floor !== null && tiedByNoise(own, rival, floor, nets!));
+        const ahead = own.hz >= rival.hz;
+        if (ahead) leads += 1;
+        ratio = tie
+          ? `<p class="ratio even">About as fast as ${escape(rival.name)}${net}</p>`
+          : ahead
+            ? `<p class="ratio ahead">${bounded(factor, own, floor)} faster than ${escape(rival.name)}${net}</p>`
+            : `<p class="ratio behind">${bounded(1 / factor, rival, floor)} slower than ${escape(rival.name)}${net}</p>`;
+      } else if (contenders.length > 1) {
+        const [first, second] = contenders.toSorted((a, b) => b.hz - a.hz) as [
+          BenchmarkTask,
+          BenchmarkTask,
+        ];
+        const tie = floor !== null && tiedByNoise(first, second, floor, nets!);
+        ratio = tie
+          ? `<p class="ratio even">${escape(first.name)} is about as fast as ${escape(second.name)}${net}</p>`
+          : `<p class="ratio even">${escape(first.name)} leads, ${bounded(speed(first) / speed(second), first, floor)} ahead of ${escape(second.name)}${net}</p>`;
       } else ratio = `<p class="ratio even">Single benchmark</p>`;
 
+      const top = Math.max(0, ...contenders.map(speed));
+      const best = floor
+        ? contenders.reduce<BenchmarkTask | undefined>(
+            (fast, task) => (!fast || task.hz > fast.hz ? task : fast),
+            undefined
+          )
+        : undefined;
       const rows = tasks
         .map((task) => {
-          const share = fastest ? task.hz / fastest : 0;
-          const classes = [task === own ? "subject" : "", task.hz === fastest ? "best" : ""]
+          const isFloor = floor?.baseline === task;
+          const counted = floor ? contenders.includes(task) : true;
+          const share = floor
+            ? counted && top
+              ? speed(task) / top
+              : 0
+            : fastest
+              ? task.hz / fastest
+              : 0;
+          const classes = [
+            task === own ? "subject" : "",
+            floor ? (task === best ? "best" : "") : task.hz === fastest ? "best" : "",
+            isFloor ? "floor" : "",
+          ]
             .filter(Boolean)
             .join(" ");
-          return `<li${classes ? ` class="${classes}"` : ""} data-task="${escape(task.name)}"><span class="lib" title="${escape(task.name)}">${escape(
-            task.name
+          const label = isFloor ? `${task.name} (harness floor)` : task.name;
+          const tip =
+            floor && counted
+              ? `${task.name}: ${clamped(task, floor) ? "≤ " : ""}${(nets!.get(task)! * 1e9).toFixed(1)} ns net per operation`
+              : label;
+          return `<li${classes ? ` class="${classes}"` : ""} data-task="${escape(task.name)}"><span class="lib" title="${escape(tip)}">${escape(
+            label
           )}</span><span class="bar"><i style="width: ${(share * 100).toFixed(1)}%"></i></span><span class="ops">${ops(
             task.hz
           )}<small>±${task.rme.toFixed(1)}%</small></span></li>`;
@@ -377,10 +587,10 @@ export const render = (
           subject !== null && compared > before[0]!
             ? `${escape(subject)} is fastest in ${leads - before[1]!} of ${compared - before[0]!}`
             : plural(items.length, "scenario");
-        return `<section class="area" data-area>
-            <header><h3>${escape(area)}</h3><p>${summary}</p></header>
+        return `<details class="area" data-area>
+            <summary><h3>${escape(area)}</h3><span class="area-summary">${summary}</span></summary>
             <div class="cards">${cards}</div>
-          </section>`;
+          </details>`;
       })
       .join("");
 
@@ -404,17 +614,43 @@ export const render = (
     if (broken.length)
       verdict.push(`<a class="fail" href="#failed-benchmarks">${brokenSummary}.</a>`);
 
-    // NOTE: Filtering never hides anything, so the page keeps its size: matching cards move to the
-    // front of their grid in their original order, the rest follow them grayed out, and areas without
-    // a match move below the others.
-    const areaList = [...doc.querySelectorAll<HTMLElement>("[data-area]")];
+    // NOTE: Every section starts collapsed. A search opens the sections with a match and hides the
+    // cards and sections without one; clearing it puts each section back as the reader left it.
+    // This is display only, the verdicts above are already written. A section's own state is
+    // remembered when the reader clicks its summary (a keyboard toggle clicks it too).
+    const areaList = [...doc.querySelectorAll<HTMLElement>("[data-area]")] as HTMLDetailsElement[];
     const cardLists = new Map(
       areaList.map((area) => [area, [...area.querySelectorAll<HTMLElement>(".card")]])
     );
+    const manual = new Map(areaList.map((area) => [area, false]));
+    // NOTE: Opens every section around an element, so it can be scrolled to and focused. A section
+    // opened this way is remembered like one the reader opened. A search that hid the element is
+    // cleared, since an element hidden by it can't be reached either.
+    const reveal = (element: HTMLElement | null) => {
+      if (!element) return;
+      if (element.closest("[hidden]")) {
+        const filter = $("filter") as HTMLInputElement;
+        filter.value = "";
+        filter.dispatchEvent(new (win?.Event ?? Event)("input"));
+      }
+      for (
+        let details = element.closest("details");
+        details;
+        details = details.parentElement?.closest("details") ?? null
+      ) {
+        details.open = true;
+        if (manual.has(details as HTMLDetailsElement))
+          manual.set(details as HTMLDetailsElement, true);
+      }
+    };
+    for (const area of areaList)
+      area.querySelector("summary")!.addEventListener("click", () => {
+        manual.set(area, !area.open);
+      });
+    let searching = false;
     $("filter").addEventListener("input", (event) => {
       const query = (event.target as HTMLInputElement).value.trim().toLowerCase();
-      const matching: HTMLElement[] = [];
-      const rest: HTMLElement[] = [];
+      let shown = 0;
       for (const area of areaList) {
         const cards = cardLists.get(area) ?? [];
         const hits = cards.filter(
@@ -423,14 +659,14 @@ export const render = (
             item.dataset["areaName"]!.includes(query) ||
             item.dataset["search"]!.includes(query)
         );
-        const misses = cards.filter((item) => !hits.includes(item));
-        for (const item of hits) item.classList.remove("dim");
-        for (const item of misses) item.classList.add("dim");
-        area.querySelector(".cards")!.append(...hits, ...misses);
-        area.classList.toggle("dim", !hits.length);
-        (hits.length ? matching : rest).push(area);
+        for (const item of cards) item.hidden = !hits.includes(item);
+        area.hidden = !hits.length;
+        shown += hits.length ? 1 : 0;
+        if (query) area.open = hits.length > 0;
+        else if (searching) area.open = manual.get(area) ?? false;
       }
-      $("bench-body").append(...matching, ...rest);
+      searching = query !== "";
+      $("bench-none").hidden = !query || shown > 0;
     });
 
     // NOTE: Profiles come after the page is drawn (`profiles.json` is the largest file), each
@@ -507,18 +743,25 @@ export const render = (
         win.history.replaceState(null, "", url);
       };
       let current: number | undefined;
-      const show = profileViewer(doc, report, subject, (task) => {
-        const id = current === undefined ? undefined : idOf.get(current);
-        setHash(
-          task === null || id === undefined
-            ? ""
-            : `#profile=${encodeURIComponent(id)}/${encodeURIComponent(task)}`
-        );
-      });
+      const show = profileViewer(
+        doc,
+        report,
+        subject,
+        (task) => {
+          const id = current === undefined ? undefined : idOf.get(current);
+          setHash(
+            task === null || id === undefined
+              ? ""
+              : `#profile=${encodeURIComponent(id)}/${encodeURIComponent(task)}`
+          );
+        },
+        reveal
+      );
       const open = (index: number, task: string, from: HTMLElement | null) => {
         const profile = matched.get(index);
         if (!profile) return false;
         current = index;
+        reveal(from);
         show(scenarios[index]!.title, profile, task, from);
         return true;
       };
@@ -551,6 +794,7 @@ export const render = (
           const row = doc.querySelector<HTMLElement>(
             `.card[data-scenario="${index}"] .flame-row[data-task="${CSS_ESCAPE(task)}"]`
           );
+          reveal(row);
           row?.scrollIntoView?.({ block: "center" });
           open(index, task, row);
         } catch {
@@ -782,7 +1026,8 @@ const profileViewer = (
   doc: Document,
   profiles: ProfilesReport,
   subject: string | null,
-  onChange: (task: string | null) => void = () => {}
+  onChange: (task: string | null) => void = () => {},
+  reveal: (element: HTMLElement | null) => void = () => {}
 ) => {
   const $ = (id: string) => doc.getElementById(id) as HTMLElement;
   const dialog = $("flame") as HTMLDialogElement;
@@ -939,6 +1184,7 @@ const profileViewer = (
   dialog.addEventListener("close", () => {
     hover.hidden = true;
     onChange(null);
+    reveal(returnTo);
     returnTo?.focus();
   });
   // NOTE: A click on the backdrop (the dialog itself, outside its content) closes it.
