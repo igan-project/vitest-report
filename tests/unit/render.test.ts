@@ -245,6 +245,24 @@ describe("the report page", () => {
     first.open = false;
   });
 
+  test("the reader's own clicks on a section during a search are kept when it's cleared", () => {
+    const win = document.defaultView!;
+    const filter = document.getElementById("filter") as HTMLInputElement;
+    const type = (value: string) => {
+      filter.value = value;
+      filter.dispatchEvent(new win.Event("input"));
+    };
+    const areas = [...document.querySelectorAll<HTMLDetailsElement>("#bench-body details.area")];
+    const first = areas[0]!;
+    first.open = true;
+    type("YUGAJS");
+    expect(first.open).toBe(true);
+    first.querySelector<HTMLElement>(":scope > summary")!.click();
+    expect(first.open).toBe(false);
+    type("");
+    expect(first.open).toBe(false);
+  });
+
   test("searching opens matching sections, hides the rest and restores them when cleared", () => {
     const filter = document.getElementById("filter") as HTMLInputElement;
     const type = (value: string) => {
@@ -1244,6 +1262,28 @@ describe("profiles", () => {
     expect(area.open).toBe(true);
     type("");
     expect(area.open).toBe(true);
+  });
+
+  test("a flame graph opened in a section the search opened doesn't keep it open", () => {
+    const { document, window } = page(
+      { meta: null, tests: null, benchmarks, sizes: null, profiles },
+      {},
+      "http://localhost/"
+    );
+    const filter = document.getElementById("filter") as HTMLInputElement;
+    const type = (value: string) => {
+      filter.value = value;
+      filter.dispatchEvent(new window.Event("input") as unknown as Event);
+    };
+    const area = document.querySelector<HTMLDetailsElement>("details[data-area]")!;
+    expect(area.open).toBe(false);
+    type("other");
+    expect(area.open).toBe(true);
+    area.querySelector<HTMLElement>('.flame-row[data-task="other"]')!.click();
+    expect(document.getElementById("flame")?.hasAttribute("open")).toBe(true);
+    document.getElementById("flame-close")!.click();
+    type("");
+    expect(area.open).toBe(false);
   });
 
   test("an unknown #profile= link opens nothing", () => {
