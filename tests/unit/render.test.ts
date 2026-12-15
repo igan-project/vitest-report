@@ -616,9 +616,9 @@ describe("partial reports", () => {
       expect(document.querySelector("#verdict")?.textContent).toBe("Fastest in 1 of 1 benchmark.");
     });
 
-    test("a slow baseline is a normal task, not the harness floor", () => {
-      // NOTE: A reference implementation named baseline, slower than the others, must not turn
-      // their net times negative.
+    test("a slow baseline is never a contender, so the others compare by hz", () => {
+      // NOTE: A task named by the option that is slower than the others must not turn their net
+      // times negative, nor be ranked against them.
       const document = cardsOf(withBaseline("slow baseline", 2000, 1000, 1100));
       const ratio = document.querySelector(".card .ratio")!;
       expect(ratio.textContent).toBe("1.1× faster than other");
@@ -626,9 +626,35 @@ describe("partial reports", () => {
       expect(rows.map((row) => row.querySelector(".lib")?.textContent)).toEqual([
         "yugajs",
         "other",
-        "baseline",
+        "baseline (harness floor)",
       ]);
-      expect(rows.some((row) => row.classList.contains("floor"))).toBe(false);
+      expect(rows[2]?.classList.contains("floor")).toBe(true);
+      expect(rows[2]?.classList.contains("best")).toBe(false);
+      expect(rows[0]?.classList.contains("best")).toBe(true);
+      expect(rows[2]?.querySelector(".bar i")?.getAttribute("style")).toContain("0.0%");
+    });
+
+    test("a baseline that a library beats is not ranked against it", () => {
+      // NOTE: Beyond the noise of the floor, the baseline is not usable as one, and it is still
+      // not a contender: yugajs is not "slower than baseline", and the verdict is about the other.
+      const document = cardsOf(withBaseline("beaten", 1000, 900, 1500));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe("1.7× faster than other");
+      expect(document.querySelector(".card li.best")?.getAttribute("data-task")).toBe("yugajs");
+      expect(document.body.textContent).not.toContain("than baseline");
+      const lead = cardsWith(
+        { subject: false, floor: "baseline" },
+        withBaseline("beaten without subject", 1000, 900, 1500)
+      );
+      expect(lead.querySelector(".card .ratio")?.textContent).toBe(
+        "yugajs leads, 1.7× ahead of other"
+      );
+    });
+
+    test("a baseline that a library beats is not counted in the area summary", () => {
+      const document = cardsOf(withBaseline("beaten", 1000, 900, 1500));
+      expect(document.querySelector(".area-summary")?.textContent).toBe(
+        "yugajs is fastest in 1 of 1"
+      );
     });
 
     test("a baseline within noise of the fastest is still the floor", () => {
