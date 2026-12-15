@@ -1,5 +1,12 @@
 # @igan/vitest-report
 
+## 0.3.0
+
+### Minor Changes
+
+- 7b872cc: New `floor` option: the name of a benchmark task that measures the harness itself, e.g. `vitestReport({ floor: "baseline" })`. A scenario with a task of that name is compared by net time per operation (`1 / hz` minus the floor's), the floor row is labeled "harness floor", and the page shows "At the harness floor" when every task is within noise of it. Two tasks are "about as fast" when their net times differ by no more than their own errors added, or 2% of the floor's time. A floor task slower than the others is an ordinary task. Off by default: without the option every scenario is compared by `hz`, whatever its tasks are called.
+- 59f659e: The page's test files are grouped into collapsible folders by their relative paths (a folder whose only child is another folder joins it, like `tests/unit/`), and each benchmark section is collapsible. Everything starts collapsed. The benchmark search now hides what doesn't match instead of graying it out: it opens the sections with a match (library or benchmark names, case-insensitive), hides the others, shows "No benchmarks match." when nothing does, and clearing it restores the collapsed sections plus any the reader opened. The headline verdicts don't change with the search.
+
 ## 0.2.0
 
 ### Minor Changes
