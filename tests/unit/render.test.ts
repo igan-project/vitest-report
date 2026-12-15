@@ -65,9 +65,9 @@ const withBaseline = (
 ) => ({
   name: `Scenario > ${name}`,
   tasks: [
-    ...(baseline === null ? [] : [["baseline", baseline] as const]),
-    ["yugajs", own] as const,
-    ["other", other] as const,
+    ...(baseline === null ? [] : [["baseline", baseline] as [string, number]]),
+    ["yugajs", own] as [string, number],
+    ["other", other] as [string, number],
   ]
     .map(([task, micros]) => ({
       name: task,
@@ -81,7 +81,10 @@ const withBaseline = (
     .toSorted((a, b) => b.hz - a.hz),
 });
 
-const cardsOf = (...scenarios: ReturnType<typeof withBaseline>[]) => {
+const cardsWith = (
+  options: Parameters<typeof resolveOptions>[0],
+  ...scenarios: ReturnType<typeof withBaseline>[]
+) => {
   const benchmarks: BenchmarksReport = {
     schema: "vitest-report/benchmarks",
     version: 1,
@@ -103,8 +106,14 @@ const cardsOf = (...scenarios: ReturnType<typeof withBaseline>[]) => {
     ],
     unhandledErrors: [],
   };
-  return page({ meta: null, tests: null, benchmarks, sizes: null }).document;
+  return page({ meta: null, tests: null, benchmarks, sizes: null }, options).document;
 };
+
+/**
+ * With the `floor` option set to the task named `baseline`.
+ */
+const cardsOf = (...scenarios: ReturnType<typeof withBaseline>[]) =>
+  cardsWith({ floor: "baseline" }, ...scenarios);
 
 describe("the report page", () => {
   const { document } = page(reference, {
@@ -405,6 +414,33 @@ describe("partial reports", () => {
       expect(document.querySelector(".card .ratio")?.className).toBe("ratio ahead");
     });
 
+    test("without the floor option a task named baseline is an ordinary task", () => {
+      const document = cardsWith({}, withBaseline("off", 1000, 1100, 1150));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe("1.1× slower than baseline");
+      expect(document.querySelector(".card li.floor")).toBeNull();
+      expect(
+        [...document.querySelectorAll(".card .lib")].map((lib) => lib.getAttribute("title"))
+      ).toEqual(["baseline", "yugajs", "other"]);
+      const wide = cardsWith({}, withBaseline("off", 1000, 1100, 2000));
+      expect(wide.querySelector(".card .ratio")?.textContent).toBe("1.1× slower than baseline");
+      expect(wide.querySelector("li.best")?.getAttribute("data-task")).toBe("baseline");
+    });
+
+    test("another floor name leaves a task named baseline alone", () => {
+      const document = cardsWith({ floor: "empty" }, withBaseline("named", 1000, 1100, 1150));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe("1.1× slower than baseline");
+    });
+
+    test("the floor option names the task, whatever it is called", () => {
+      const scenario = withBaseline("renamed", 1000, 1100, 1150);
+      scenario.tasks.find((task) => task.name === "baseline")!.name = "empty";
+      const document = cardsWith({ floor: "empty" }, scenario);
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "1.5× faster than other, net of the harness floor"
+      );
+      expect(document.querySelector(".card li.floor")?.getAttribute("data-task")).toBe("empty");
+    });
+
     test("without the baseline the same totals are a tie", () => {
       const document = cardsOf(withBaseline("raw", null, 1100, 1150));
       expect(document.querySelector(".card .ratio")?.textContent).toBe("About as fast as other");
@@ -483,6 +519,88 @@ describe("partial reports", () => {
     test("a noisy subject within the floor's noise is at the harness floor", () => {
       const document = cardsOf(withBaseline("noisy floor", 1000, 1100, 1005, { own: 30 }));
       expect(document.querySelector(".card .ratio")?.textContent).toBe("At the harness floor");
+    });
+
+    test("a noisy baseline does not make two clearly different tasks a tie", () => {
+      // NOTE: The baseline's 500 µs error cancels out of the difference of the net times.
+      const scenario = withBaseline("noisy baseline", 1000, 1100, 2000);
+      scenario.tasks.find((task) => task.name === "baseline")!.rme = 50;
+      const document = cardsOf(scenario);
+      const text = document.querySelector(".card .ratio")?.textContent;
+      expect(text).not.toContain("About as fast");
+      expect(text).toContain("net of the harness floor");
+    });
+
+    test("without a subject, the lead is net of the floor and ties read as ties", () => {
+      const lead = cardsWith(
+        { subject: false, floor: "baseline" },
+        withBaseline("a", 1000, 1100, 1300)
+      );
+      expect(lead.querySelector(".card .ratio")?.textContent).toBe(
+        "yugajs leads, 3.0× ahead of other, net of the harness floor"
+      );
+      const tie = cardsWith(
+        { subject: false, floor: "baseline" },
+        withBaseline("b", 1000, 1100, 1101)
+      );
+      expect(tie.querySelector(".card .ratio")?.textContent).toBe(
+        "yugajs is about as fast as other, net of the harness floor"
+      );
+    });
+
+    test("the verdict counts a noise tie like the old tie, by which side is ahead", () => {
+      const document = cardsOf(
+        withBaseline("tie ahead", 1000, 1100, 1101),
+        withBaseline("tie behind", 1000, 1101, 1100),
+        withBaseline("lead", 1000, 1100, 1500),
+        withBaseline("loss", 1000, 1500, 1100)
+      );
+      const ratios = [...document.querySelectorAll(".card .ratio")].map((r) => r.className);
+      expect(ratios).toEqual(["ratio even", "ratio even", "ratio ahead", "ratio behind"]);
+      expect(document.querySelector("#verdict")?.textContent).toBe("Fastest in 2 of 4 benchmarks.");
+    });
+
+    test("a broken contender is left out, never NaN", () => {
+      const scenario = withBaseline("broken", 1000, 1100, 1500);
+      scenario.tasks.push({ ...scenario.tasks[0]!, name: "zero", hz: 0, rme: 0 });
+      scenario.tasks.push({ ...scenario.tasks[0]!, name: "nan", hz: 1000, rme: Number.NaN });
+      scenario.tasks.push({ ...scenario.tasks[0]!, name: "inf", hz: Number.POSITIVE_INFINITY });
+      const document = cardsOf(scenario);
+      // NOTE: The raw rate column still prints what the data holds, the comparison never does.
+      const texts = [...document.querySelectorAll(".card .ratio, .card .lib")].flatMap((node) => [
+        node.textContent,
+        node.getAttribute("title"),
+      ]);
+      expect(texts.join("|")).not.toMatch(/NaN|Infinity/);
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "5.0× faster than other, net of the harness floor"
+      );
+    });
+
+    test("the floor row is never best, the fastest net contender is, and bars scale by net", () => {
+      const document = cardsOf(withBaseline("bars", 1000, 1100, 1300));
+      const rows = [...document.querySelectorAll(".card .bars li")];
+      const bySpeed = (name: string) => rows.find((row) => row.getAttribute("data-task") === name)!;
+      expect(bySpeed("baseline").classList.contains("best")).toBe(false);
+      expect(bySpeed("yugajs").classList.contains("best")).toBe(true);
+      expect(bySpeed("other").classList.contains("best")).toBe(false);
+      const width = (name: string) => bySpeed(name).querySelector("i")!.getAttribute("style");
+      expect(width("baseline")).toBe("width: 0.0%");
+      expect(width("yugajs")).toBe("width: 100.0%");
+      expect(width("other")).toBe("width: 33.3%");
+    });
+
+    test("the lib title keeps the full name and the net time per operation", () => {
+      const document = cardsOf(
+        withBaseline("title", 1000, 1100, 1300),
+        withBaseline("floor", 1000, 1005, 1300)
+      );
+      const cards = [...document.querySelectorAll(".card")];
+      const title = (card: number, name: string) =>
+        cards[card]!.querySelector(`li[data-task="${name}"] .lib`)?.getAttribute("title");
+      expect(title(0, "yugajs")).toBe("yugajs: 100000.0 ns net per operation");
+      expect(title(1, "yugajs")).toBe("yugajs: ≤ 20000.0 ns net per operation");
+      expect(title(0, "baseline")).toBe("baseline (harness floor)");
     });
 
     test("a baseline alone, or with a non-finite rate, leaves the scenario unchanged", () => {

@@ -87,12 +87,13 @@ export interface TestsReport {
  */
 export interface BenchmarkTask {
   /**
-   * The name given to `bench()`, e.g. a library name. A task named `baseline` measures the harness
-   * itself (an empty function run like the others): the report then compares the other tasks of its
-   * scenario by net time per operation (`1 / hz` minus the baseline's), and calls a scenario whose
-   * tasks are all within noise of it "at the harness floor". Noise is the baseline's absolute error
-   * plus the task's own, or 2% of the baseline's time if larger. A `baseline` slower than the other
-   * tasks is an ordinary task.
+   * The name given to `bench()`, e.g. a library name. With the reporter's `floor` option set to
+   * this name, the task measures the harness itself (an empty function run like the others): the
+   * report then compares the other tasks of its scenario by net time per operation (`1 / hz` minus
+   * this task's), and calls a scenario whose tasks are all within noise of it "at the harness
+   * floor". Noise is this task's absolute error plus the other task's own, or 2% of this task's
+   * time if larger. A floor task slower than the other tasks is an ordinary task. Without the
+   * option, no name is special.
    */
   name: string;
   /**
