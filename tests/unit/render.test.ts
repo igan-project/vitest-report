@@ -56,7 +56,13 @@ const versus = (name: string, own: number, other: number) => ({
 /**
  * Each task's total time per operation in microseconds, so the numbers read as times.
  */
-const withBaseline = (name: string, baseline: number | null, own: number, other: number) => ({
+const withBaseline = (
+  name: string,
+  baseline: number | null,
+  own: number,
+  other: number,
+  errors: { own?: number } = {}
+) => ({
   name: `Scenario > ${name}`,
   tasks: [
     ...(baseline === null ? [] : [["baseline", baseline] as const]),
@@ -66,7 +72,7 @@ const withBaseline = (name: string, baseline: number | null, own: number, other:
     .map(([task, micros]) => ({
       name: task,
       hz: 1e6 / micros,
-      rme: 0.1,
+      rme: task === "yugajs" ? (errors.own ?? 0.1) : 0.1,
       mean: micros / 1e3,
       p99: micros / 1e3,
       samples: 10,
@@ -420,7 +426,7 @@ describe("partial reports", () => {
     });
 
     test("a task faster than the baseline is clamped, not infinite or negative", () => {
-      const document = cardsOf(withBaseline("clamped", 1000, 900, 1500));
+      const document = cardsOf(withBaseline("clamped", 1000, 990, 1500));
       // NOTE: yugajs's net time clamps to the 20 µs noise, other's is 500 µs.
       expect(document.querySelector(".card .ratio")?.textContent).toBe(
         "25× faster than other, net of the harness floor"
@@ -440,6 +446,43 @@ describe("partial reports", () => {
       ]);
       expect(rows[0]?.classList.contains("floor")).toBe(true);
       expect(document.querySelector("#verdict")?.textContent).toBe("Fastest in 1 of 1 benchmark.");
+    });
+
+    test("a slow baseline is a normal task, not the harness floor", () => {
+      // NOTE: A reference implementation named baseline, slower than the others, must not turn
+      // their net times negative.
+      const document = cardsOf(withBaseline("slow baseline", 2000, 1000, 1100));
+      const ratio = document.querySelector(".card .ratio")!;
+      expect(ratio.textContent).toBe("1.1× faster than other");
+      const rows = [...document.querySelectorAll(".card .bars li")];
+      expect(rows.map((row) => row.querySelector(".lib")?.textContent)).toEqual([
+        "yugajs",
+        "other",
+        "baseline",
+      ]);
+      expect(rows.some((row) => row.classList.contains("floor"))).toBe(false);
+    });
+
+    test("a baseline within noise of the fastest is still the floor", () => {
+      const document = cardsOf(withBaseline("tied", 1000, 990, 1030));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "About as fast as other, net of the harness floor"
+      );
+      expect(document.querySelector(".card li.floor")).not.toBeNull();
+    });
+
+    test("a noisy subject is not reported as a big factor from net times", () => {
+      // NOTE: Net 30 µs ±309 µs against 100 µs is noise, not "3.3× faster".
+      const document = cardsOf(withBaseline("noisy", 1000, 1030, 1100, { own: 30 }));
+      const text = document.querySelector(".card .ratio")?.textContent;
+      expect(text).not.toContain("3.3×");
+      expect(text).toBe("About as fast as other, net of the harness floor");
+      expect(document.querySelector(".card .ratio")?.className).toBe("ratio even");
+    });
+
+    test("a noisy subject within the floor's noise is at the harness floor", () => {
+      const document = cardsOf(withBaseline("noisy floor", 1000, 1100, 1005, { own: 30 }));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe("At the harness floor");
     });
 
     test("a baseline alone, or with a non-finite rate, leaves the scenario unchanged", () => {

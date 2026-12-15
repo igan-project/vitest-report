@@ -49,24 +49,40 @@ const kb = (bytes: number): string => `${(bytes / 1000).toFixed(2)} kB`;
 export const BASELINE_TASK = "baseline";
 
 /**
- * A scenario's floor: the baseline's time per operation, in seconds, and the net time below which a
- * task is indistinguishable from it, its relative margin of error or 2%, whichever is larger.
+ * A scenario's floor: the baseline task and its time per operation, in seconds.
  */
 interface Floor {
   baseline: BenchmarkTask;
   time: number;
-  noise: number;
 }
 
 /**
+ * A task's time per operation in seconds and its absolute error, its time times its margin of
+ * error.
+ */
+const errorOf = (task: BenchmarkTask): number => (1 / task.hz) * (task.rme / 100);
+
+/**
+ * The net time below which a task is indistinguishable from the floor: the baseline's absolute
+ * error plus the task's own (net time magnifies both), or 2% of the baseline's time if larger.
+ */
+export const noiseOf = (task: BenchmarkTask, floor: Floor): number =>
+  Math.max(errorOf(floor.baseline) + errorOf(task), floor.time * 0.02);
+
+/**
  * The floor of a scenario's tasks, or null without a usable baseline task (then nothing about the
- * scenario changes).
+ * scenario changes). A task named `baseline` is the floor only when it is the fastest task or
+ * within noise of it, otherwise it is a slow reference implementation and stays a normal task.
  */
 export const floorOf = (tasks: BenchmarkTask[]): Floor | null => {
   const baseline = tasks.find((task) => task.name === BASELINE_TASK);
   if (!baseline || !(baseline.hz > 0) || !Number.isFinite(baseline.hz)) return null;
-  const time = 1 / baseline.hz;
-  return { baseline, time, noise: time * (Math.max(baseline.rme, 2) / 100) };
+  const floor = { baseline, time: 1 / baseline.hz };
+  const fastest = tasks.every(
+    (task) =>
+      task === baseline || !(task.hz > 0) || 1 / task.hz - floor.time >= -noiseOf(task, floor)
+  );
+  return fastest ? floor : null;
 };
 
 /**
@@ -75,13 +91,19 @@ export const floorOf = (tasks: BenchmarkTask[]): Floor | null => {
  * allows.
  */
 export const netTime = (task: BenchmarkTask, floor: Floor): number =>
-  Math.max(1 / task.hz - floor.time, floor.noise);
+  Math.max(1 / task.hz - floor.time, noiseOf(task, floor));
 
 /**
  * Whether every task is within the noise of the baseline.
  */
 export const atFloor = (tasks: BenchmarkTask[], floor: Floor): boolean =>
-  tasks.every((task) => task === floor.baseline || 1 / task.hz - floor.time < floor.noise);
+  tasks.every((task) => task === floor.baseline || 1 / task.hz - floor.time < noiseOf(task, floor));
+
+/**
+ * Whether two tasks' net times are within their combined noise of each other.
+ */
+export const tiedByNoise = (a: BenchmarkTask, b: BenchmarkTask, floor: Floor): boolean =>
+  Math.abs(netTime(a, floor) - netTime(b, floor)) <= noiseOf(a, floor) + noiseOf(b, floor);
 
 const times = (factor: number): string =>
   `${factor >= 10 ? factor.toFixed(0) : factor.toFixed(1)}×`;
@@ -394,7 +416,8 @@ export const render = (
         const net = floor ? ", net of the harness floor" : "";
         // NOTE: A gap that rounds to 1.0× is within noise either way, so it's neutral, not a loss.
         ratio =
-          times(Math.max(factor, 1 / factor)) === times(1)
+          times(Math.max(factor, 1 / factor)) === times(1) ||
+          (floor && tiedByNoise(own, rival, floor))
             ? `<p class="ratio even">About as fast as ${escape(rival.name)}${net}</p>`
             : factor >= 1
               ? `<p class="ratio ahead">${times(factor)} faster than ${escape(rival.name)}${net}</p>`

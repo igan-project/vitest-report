@@ -43,4 +43,4 @@ vitest-report is an [igan](https://igan.dev) library, MIT licensed.
 
 ## Benchmark baselines
 
-A benchmark task named `baseline` (an empty function run the same way as the others) measures the harness itself. The report then compares the other tasks by net time per operation, `1 / hz` minus the baseline's, and shows "At the harness floor" when every task is within noise of it. Scenarios without a `baseline` task are compared by `hz`, as before.
+A benchmark task named `baseline` (an empty function run the same way as the others) measures the harness itself. The report then compares the other tasks by net time per operation, `1 / hz` minus the baseline's, and shows "At the harness floor" when every task is within noise of it. A task's noise is the baseline's absolute error plus its own (`1 / hz` times `rme`), or 2% of the baseline's time if larger; two tasks whose net times are within their combined noise read "about as fast". A `baseline` task that is not the fastest (or within noise of it) is a normal task. Scenarios without a `baseline` task are compared by `hz`, as before.
