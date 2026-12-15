@@ -74,8 +74,9 @@ export const noiseOf = (task: BenchmarkTask, floor: Floor): number =>
 /**
  * The floor of a scenario's tasks, or null when `name` is unset or the scenario has no usable task
  * of that name (then nothing about the scenario changes). The named task is the floor only when it
- * is the fastest task or within noise of it, otherwise it is a slow reference implementation and
- * stays a normal task.
+ * is the fastest task or within noise of it. Otherwise the scenario has no floor and its tasks are
+ * compared by `hz`, but the named task is still not one of them: the `floor` option names a task
+ * that measures the harness, so it is never ranked as a contender, usable as the floor or not.
  */
 export const floorOf = (tasks: BenchmarkTask[], name: string | null | undefined): Floor | null => {
   if (!name) return null;
@@ -483,15 +484,16 @@ export const render = (
 
     const card = (scenario: Scenario): string => {
       const { title, area, tasks } = scenario;
-      const fastest = tasks[0]?.hz ?? 0;
-      // NOTE: With the `floor` option and a task of that name, the contenders are compared by net
-      // time per call and the floor task is shown labeled, never picked as the rival or as the
-      // best. Tasks without a usable rate are left out of the comparison. Without a floor, `speed`
-      // is `hz`.
+      // NOTE: A task named by the `floor` option is never a contender, whether or not it is usable
+      // as the floor: it is not the best, the rival or counted in the verdicts, and it is shown
+      // labeled. With a usable floor the contenders are compared by net time per call and tasks
+      // without a usable rate are left out. Otherwise `speed` is `hz`.
+      const named = config.floor ? tasks.find((task) => task.name === config.floor) : undefined;
       const floor = floorOf(tasks, config.floor);
-      const contenders = floor
-        ? tasks.filter((task) => task !== floor.baseline && usable(task))
+      const contenders = named
+        ? tasks.filter((task) => task !== named && (!floor || usable(task)))
         : tasks;
+      const fastest = Math.max(0, ...contenders.map((task) => task.hz));
       const nets = floor ? netTimes(contenders, floor) : null;
       // NOTE: `speed` is for factors and bar widths. Who is faster always comes from `hz`, which
       // the clamped net times follow but never decide.
@@ -544,18 +546,18 @@ export const render = (
         : undefined;
       const rows = tasks
         .map((task) => {
-          const isFloor = floor?.baseline === task;
-          const counted = floor ? contenders.includes(task) : true;
+          const isFloor = named === task;
+          const counted = contenders.includes(task);
           const share = floor
             ? counted && top
               ? speed(task) / top
               : 0
-            : fastest
+            : counted && fastest
               ? task.hz / fastest
               : 0;
           const classes = [
             task === own ? "subject" : "",
-            floor ? (task === best ? "best" : "") : task.hz === fastest ? "best" : "",
+            floor ? (task === best ? "best" : "") : counted && task.hz === fastest ? "best" : "",
             isFloor ? "floor" : "",
           ]
             .filter(Boolean)
