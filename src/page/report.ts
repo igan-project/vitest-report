@@ -124,6 +124,20 @@ export const tiedByNoise = (a: BenchmarkTask, b: BenchmarkTask, floor: Floor): b
 const times = (factor: number): string =>
   `${factor >= 10 ? factor.toFixed(0) : factor.toFixed(1)}×`;
 
+/**
+ * How a factor between a faster and a slower task reads. A clamped task's net time is only an upper
+ * bound (its true net is somewhere between 0 and the noise), so a clamped faster task makes the
+ * factor a lower bound.
+ *
+ * NOTE: A clamped slower task with an unclamped faster one (an "at most" bound) cannot reach here:
+ * the clamped net is its noise, the faster task's net is above its own noise, so the gap is under
+ * the slower task's noise minus the faster one's, which is within the errors added (or the 2% of
+ * the floor), so `tiedByNoise` already catches it. Both clamped is a tie for the same reason.
+ */
+export const bounded = (factor: number, fast: BenchmarkTask, floor: Floor | null): string => {
+  return floor && clamped(fast, floor) ? `at least ${times(factor)}` : times(factor);
+};
+
 // NOTE: Only these keys reach CSS, as custom properties set through the CSSOM, never as markup.
 const THEME_VARIABLES: Record<keyof PageConfig["theme"], string> = {
   accent: "--accent",
@@ -443,8 +457,8 @@ export const render = (
         ratio = tie
           ? `<p class="ratio even">About as fast as ${escape(rival.name)}${net}</p>`
           : factor >= 1
-            ? `<p class="ratio ahead">${times(factor)} faster than ${escape(rival.name)}${net}</p>`
-            : `<p class="ratio behind">${times(1 / factor)} slower than ${escape(rival.name)}${net}</p>`;
+            ? `<p class="ratio ahead">${bounded(factor, own, floor)} faster than ${escape(rival.name)}${net}</p>`
+            : `<p class="ratio behind">${bounded(1 / factor, rival, floor)} slower than ${escape(rival.name)}${net}</p>`;
       } else if (contenders.length > 1) {
         const [first, second] = contenders.toSorted((a, b) => speed(b) - speed(a)) as [
           BenchmarkTask,
@@ -453,7 +467,7 @@ export const render = (
         const tie = floor !== null && tiedByNoise(first, second, floor);
         ratio = tie
           ? `<p class="ratio even">${escape(first.name)} is about as fast as ${escape(second.name)}${net}</p>`
-          : `<p class="ratio even">${escape(first.name)} leads, ${times(speed(first) / speed(second))} ahead of ${escape(second.name)}${net}</p>`;
+          : `<p class="ratio even">${escape(first.name)} leads, ${bounded(speed(first) / speed(second), first, floor)} ahead of ${escape(second.name)}${net}</p>`;
       } else ratio = `<p class="ratio even">Single benchmark</p>`;
 
       const top = Math.max(0, ...contenders.map(speed));

@@ -61,7 +61,7 @@ const withBaseline = (
   baseline: number | null,
   own: number,
   other: number,
-  errors: { own?: number } = {}
+  errors: { own?: number; floor?: number } = {}
 ) => ({
   name: `Scenario > ${name}`,
   tasks: [
@@ -72,7 +72,8 @@ const withBaseline = (
     .map(([task, micros]) => ({
       name: task,
       hz: 1e6 / micros,
-      rme: task === "yugajs" ? (errors.own ?? 0.1) : 0.1,
+      rme:
+        task === "yugajs" ? (errors.own ?? 0.1) : task === "baseline" ? (errors.floor ?? 0.1) : 0.1,
       mean: micros / 1e3,
       p99: micros / 1e3,
       samples: 10,
@@ -465,7 +466,25 @@ describe("partial reports", () => {
       const document = cardsOf(withBaseline("clamped", 1000, 990, 1500));
       // NOTE: yugajs's net time clamps to the 20 µs noise, other's is 500 µs.
       expect(document.querySelector(".card .ratio")?.textContent).toBe(
-        "25× faster than other, net of the harness floor"
+        "at least 25× faster than other, net of the harness floor"
+      );
+    });
+
+    test("a clamp by a noisy floor is a lower bound too, not an exact factor", () => {
+      // NOTE: Floor error 500 µs: yugajs's 100 µs net clamps to about 501 µs, other's 1000 µs net does not.
+      const document = cardsOf(withBaseline("noisy floor", 1000, 1100, 2000, { floor: 50 }));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "at least 2.0× faster than other, net of the harness floor"
+      );
+    });
+
+    test("without a subject, a clamped leader is a lower bound", () => {
+      const document = cardsWith(
+        { subject: false, floor: "baseline" },
+        withBaseline("lead", 1000, 990, 1500)
+      );
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "yugajs leads, at least 25× ahead of other, net of the harness floor"
       );
     });
 
