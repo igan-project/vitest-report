@@ -615,17 +615,21 @@ export const render = (
       verdict.push(`<a class="fail" href="#failed-benchmarks">${brokenSummary}.</a>`);
 
     // NOTE: Every section starts collapsed. A search opens the sections with a match and hides the
-    // cards and sections without one; clearing it puts each section back as the reader left it.
-    // This is display only, the verdicts above are already written. A section's own state is
-    // remembered when the reader clicks its summary (a keyboard toggle clicks it too).
+    // cards and sections without one; clearing it puts each section back as it was when the search
+    // started, or as the reader left them during it. This is display only, the verdicts above are
+    // already written. The sections' states are taken when a search starts, and during it only the
+    // reader's clicks on a section's title (a mouse click, Enter or Space) are recorded. `toggle`
+    // events aren't used: they fire later, in a task the browser orders as it likes, so they can't
+    // tell the reader's own toggles from the search's. A section opened by find-in-page during a
+    // search therefore isn't remembered when the search is cleared.
     const areaList = [...doc.querySelectorAll<HTMLElement>("[data-area]")] as HTMLDetailsElement[];
     const cardLists = new Map(
       areaList.map((area) => [area, [...area.querySelectorAll<HTMLElement>(".card")]])
     );
-    const manual = new Map(areaList.map((area) => [area, false]));
-    // NOTE: Opens every section around an element, so it can be scrolled to and focused. A section
-    // opened this way is remembered like one the reader opened. A search that hid the element is
-    // cleared, since an element hidden by it can't be reached either.
+    let before: Map<HTMLDetailsElement, boolean> | null = null;
+    // NOTE: Opens every section around an element, so it can be scrolled to and focused. A search
+    // that hid the element is cleared first, since an element hidden by it can't be reached either.
+    // A section it opens during a search, one that was closed, stays open when the search is cleared.
     const reveal = (element: HTMLElement | null) => {
       if (!element) return;
       if (element.closest("[hidden]")) {
@@ -638,18 +642,19 @@ export const render = (
         details;
         details = details.parentElement?.closest("details") ?? null
       ) {
+        if (!details.open && before?.has(details as HTMLDetailsElement))
+          before.set(details as HTMLDetailsElement, true);
         details.open = true;
-        if (manual.has(details as HTMLDetailsElement))
-          manual.set(details as HTMLDetailsElement, true);
       }
     };
+    // NOTE: A click runs before the `<details>` toggles, so the section's next state is the opposite.
     for (const area of areaList)
-      area.querySelector("summary")!.addEventListener("click", () => {
-        manual.set(area, !area.open);
+      area.querySelector(":scope > summary")?.addEventListener("click", () => {
+        before?.set(area, !area.open);
       });
-    let searching = false;
     $("filter").addEventListener("input", (event) => {
       const query = (event.target as HTMLInputElement).value.trim().toLowerCase();
+      if (query && !before) before = new Map(areaList.map((area) => [area, area.open]));
       let shown = 0;
       for (const area of areaList) {
         const cards = cardLists.get(area) ?? [];
@@ -663,9 +668,9 @@ export const render = (
         area.hidden = !hits.length;
         shown += hits.length ? 1 : 0;
         if (query) area.open = hits.length > 0;
-        else if (searching) area.open = manual.get(area) ?? false;
+        else if (before) area.open = before.get(area) ?? false;
       }
-      searching = query !== "";
+      if (!query) before = null;
       $("bench-none").hidden = !query || shown > 0;
     });
 

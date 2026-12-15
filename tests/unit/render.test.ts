@@ -116,6 +116,9 @@ const cardsWith = (
 const cardsOf = (...scenarios: ReturnType<typeof withBaseline>[]) =>
   cardsWith({ floor: "baseline" }, ...scenarios);
 
+// NOTE: Holds a `toggle` back before it reaches its section.
+const drop = (event: Event) => event.stopImmediatePropagation();
+
 describe("the report page", () => {
   const { document } = page(reference, {
     title: "yugajs",
@@ -199,6 +202,67 @@ describe("the report page", () => {
     expect(document.querySelector("label[for=filter]")?.textContent).toBe("Search benchmarks");
   });
 
+  test("a section opened by find-in-page stays open after a search, one the search opened closes", () => {
+    const filter = document.getElementById("filter") as HTMLInputElement;
+    const Event = document.defaultView!.Event;
+    const type = (value: string) => {
+      filter.value = value;
+      filter.dispatchEvent(new Event("input"));
+    };
+    const areas = [...document.querySelectorAll<HTMLDetailsElement>("#bench-body details.area")];
+    const found = areas[0]!;
+    // Find-in-page opens a section without a click, the browser only fires `toggle` (happy-dom
+    // fires it on its own when `open` changes).
+    found.open = true;
+    type("YUGAJS");
+    expect(areas.every((area) => area.open)).toBe(true);
+    type("");
+    expect(areas.filter((area) => area.open)).toEqual([found]);
+    found.open = false;
+  });
+
+  test("a search puts the sections back as they were when it started, whatever `toggle`s fire", () => {
+    const win = document.defaultView!;
+    const filter = document.getElementById("filter") as HTMLInputElement;
+    const type = (value: string) => {
+      filter.value = value;
+      filter.dispatchEvent(new win.Event("input"));
+    };
+    const areas = [...document.querySelectorAll<HTMLDetailsElement>("#bench-body details.area")];
+    const [first, second] = [areas[0]!, areas[1]!];
+    // NOTE: No `toggle` reaches a section, as in a browser that merges them or fires them late.
+    document.addEventListener("toggle", drop, true);
+    first.open = true;
+    type("YUGAJS");
+    // The reader closes one the search opened; clearing still restores the state before the search.
+    second.open = false;
+    type("NO MATCH AT ALL");
+    type("");
+    expect(first.open).toBe(true);
+    expect(second.open).toBe(false);
+    expect(areas.slice(1).every((area) => !area.open)).toBe(true);
+    document.removeEventListener("toggle", drop, true);
+    first.open = false;
+  });
+
+  test("the reader's own clicks on a section during a search are kept when it's cleared", () => {
+    const win = document.defaultView!;
+    const filter = document.getElementById("filter") as HTMLInputElement;
+    const type = (value: string) => {
+      filter.value = value;
+      filter.dispatchEvent(new win.Event("input"));
+    };
+    const areas = [...document.querySelectorAll<HTMLDetailsElement>("#bench-body details.area")];
+    const first = areas[0]!;
+    first.open = true;
+    type("YUGAJS");
+    expect(first.open).toBe(true);
+    first.querySelector<HTMLElement>(":scope > summary")!.click();
+    expect(first.open).toBe(false);
+    type("");
+    expect(first.open).toBe(false);
+  });
+
   test("searching opens matching sections, hides the rest and restores them when cleared", () => {
     const filter = document.getElementById("filter") as HTMLInputElement;
     const type = (value: string) => {
@@ -213,7 +277,6 @@ describe("the report page", () => {
 
     // A section the reader opened by hand stays open once the search is cleared.
     const mine = areas[0]!;
-    mine.querySelector("summary")!.dispatchEvent(new document.defaultView!.Event("click"));
     mine.open = true;
 
     type(scenario.toUpperCase());
@@ -1175,6 +1238,52 @@ describe("profiles", () => {
     expect(area.open).toBe(true);
     document.getElementById("flame-close")!.click();
     expect(document.activeElement).toBe(document.querySelector('.flame-row[data-task="other"]'));
+  });
+
+  test("a #profile= link during a search keeps its section open when the search is cleared", () => {
+    const { document, window } = page(
+      { meta: null, tests: null, benchmarks, sizes: null, profiles },
+      {},
+      "http://localhost/"
+    );
+    const filter = document.getElementById("filter") as HTMLInputElement;
+    const type = (value: string) => {
+      filter.value = value;
+      filter.dispatchEvent(new window.Event("input") as unknown as Event);
+    };
+    const area = document.querySelector<HTMLDetailsElement>("details[data-area]")!;
+    type("other");
+    expect(area.open).toBe(true);
+    // The reader closes the section the search opened, then a link reopens it.
+    area.open = false;
+    window.location.hash = "#profile=Scenario%20%3E%20parse/other";
+    window.dispatchEvent(new window.Event("hashchange"));
+    expect(filter.value).toBe("other");
+    expect(area.open).toBe(true);
+    type("");
+    expect(area.open).toBe(true);
+  });
+
+  test("a flame graph opened in a section the search opened doesn't keep it open", () => {
+    const { document, window } = page(
+      { meta: null, tests: null, benchmarks, sizes: null, profiles },
+      {},
+      "http://localhost/"
+    );
+    const filter = document.getElementById("filter") as HTMLInputElement;
+    const type = (value: string) => {
+      filter.value = value;
+      filter.dispatchEvent(new window.Event("input") as unknown as Event);
+    };
+    const area = document.querySelector<HTMLDetailsElement>("details[data-area]")!;
+    expect(area.open).toBe(false);
+    type("other");
+    expect(area.open).toBe(true);
+    area.querySelector<HTMLElement>('.flame-row[data-task="other"]')!.click();
+    expect(document.getElementById("flame")?.hasAttribute("open")).toBe(true);
+    document.getElementById("flame-close")!.click();
+    type("");
+    expect(area.open).toBe(false);
   });
 
   test("an unknown #profile= link opens nothing", () => {
