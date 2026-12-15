@@ -42,6 +42,47 @@ const ops = (value: number): string =>
 const plural = (count: number, word: string): string =>
   `${count.toLocaleString("en")} ${word}${count === 1 ? "" : "s"}`;
 const kb = (bytes: number): string => `${(bytes / 1000).toFixed(2)} kB`;
+/**
+ * The name of a benchmark task that measures the harness itself (an empty function run the same way
+ * as the others). A scenario with one is compared by net time per call, see `floorOf`.
+ */
+export const BASELINE_TASK = "baseline";
+
+/**
+ * A scenario's floor: the baseline's time per operation, in seconds, and the net time below which a
+ * task is indistinguishable from it, its relative margin of error or 2%, whichever is larger.
+ */
+interface Floor {
+  baseline: BenchmarkTask;
+  time: number;
+  noise: number;
+}
+
+/**
+ * The floor of a scenario's tasks, or null without a usable baseline task (then nothing about the
+ * scenario changes).
+ */
+export const floorOf = (tasks: BenchmarkTask[]): Floor | null => {
+  const baseline = tasks.find((task) => task.name === BASELINE_TASK);
+  if (!baseline || !(baseline.hz > 0) || !Number.isFinite(baseline.hz)) return null;
+  const time = 1 / baseline.hz;
+  return { baseline, time, noise: time * (Math.max(baseline.rme, 2) / 100) };
+};
+
+/**
+ * A task's net time per operation in seconds, its time minus the baseline's. Clamped to the noise
+ * so a task at or below the floor has a finite speed, and never reads faster than the noise
+ * allows.
+ */
+export const netTime = (task: BenchmarkTask, floor: Floor): number =>
+  Math.max(1 / task.hz - floor.time, floor.noise);
+
+/**
+ * Whether every task is within the noise of the baseline.
+ */
+export const atFloor = (tasks: BenchmarkTask[], floor: Floor): boolean =>
+  tasks.every((task) => task === floor.baseline || 1 / task.hz - floor.time < floor.noise);
+
 const times = (factor: number): string =>
   `${factor >= 10 ? factor.toFixed(0) : factor.toFixed(1)}×`;
 
@@ -330,33 +371,57 @@ export const render = (
     const card = (scenario: Scenario): string => {
       const { title, area, tasks } = scenario;
       const fastest = tasks[0]?.hz ?? 0;
-      const own = subject === null ? undefined : tasks.find((task) => task.name === subject);
-      const rival = tasks.find((task) => task !== own);
+      // NOTE: With a baseline task, the contenders are compared by net time per call and the
+      // baseline is shown labeled, never picked as the rival. Without one, `speed` is `hz`.
+      const floor = floorOf(tasks);
+      const contenders = floor ? tasks.filter((task) => task !== floor.baseline) : tasks;
+      const speed = (task: BenchmarkTask): number => (floor ? 1 / netTime(task, floor) : task.hz);
+      const own = subject === null ? undefined : contenders.find((task) => task.name === subject);
+      const rival = contenders
+        .filter((task) => task !== own)
+        .reduce<BenchmarkTask | undefined>(
+          (best, task) => (!best || speed(task) > speed(best) ? task : best),
+          undefined
+        );
 
       let ratio = "";
-      if (own && rival) {
+      if (floor && contenders.length && atFloor(contenders, floor)) {
+        ratio = `<p class="ratio even">At the harness floor</p>`;
+      } else if (own && rival) {
         compared += 1;
-        const factor = own.hz / rival.hz;
+        const factor = speed(own) / speed(rival);
         if (factor >= 1) leads += 1;
+        const net = floor ? ", net of the harness floor" : "";
         // NOTE: A gap that rounds to 1.0× is within noise either way, so it's neutral, not a loss.
         ratio =
           times(Math.max(factor, 1 / factor)) === times(1)
-            ? `<p class="ratio even">About as fast as ${escape(rival.name)}</p>`
+            ? `<p class="ratio even">About as fast as ${escape(rival.name)}${net}</p>`
             : factor >= 1
-              ? `<p class="ratio ahead">${times(factor)} faster than ${escape(rival.name)}</p>`
-              : `<p class="ratio behind">${times(1 / factor)} slower than ${escape(rival.name)}</p>`;
-      } else if (tasks.length > 1 && tasks[0] && tasks[1]) {
-        ratio = `<p class="ratio even">${escape(tasks[0].name)} leads, ${times(tasks[0].hz / tasks[1].hz)} ahead of ${escape(tasks[1].name)}</p>`;
+              ? `<p class="ratio ahead">${times(factor)} faster than ${escape(rival.name)}${net}</p>`
+              : `<p class="ratio behind">${times(1 / factor)} slower than ${escape(rival.name)}${net}</p>`;
+      } else if (contenders.length > 1) {
+        const [first, second] = contenders.toSorted((a, b) => speed(b) - speed(a));
+        ratio = `<p class="ratio even">${escape(first!.name)} leads, ${times(speed(first!) / speed(second!))} ahead of ${escape(second!.name)}</p>`;
       } else ratio = `<p class="ratio even">Single benchmark</p>`;
 
       const rows = tasks
         .map((task) => {
           const share = fastest ? task.hz / fastest : 0;
-          const classes = [task === own ? "subject" : "", task.hz === fastest ? "best" : ""]
+          const isFloor = floor?.baseline === task;
+          const classes = [
+            task === own ? "subject" : "",
+            task.hz === fastest ? "best" : "",
+            isFloor ? "floor" : "",
+          ]
             .filter(Boolean)
             .join(" ");
-          return `<li${classes ? ` class="${classes}"` : ""} data-task="${escape(task.name)}"><span class="lib" title="${escape(task.name)}">${escape(
-            task.name
+          const label = isFloor ? `${task.name} (harness floor)` : task.name;
+          const tip =
+            floor && !isFloor
+              ? `${(netTime(task, floor) * 1e9).toFixed(1)} ns net per sample`
+              : label;
+          return `<li${classes ? ` class="${classes}"` : ""} data-task="${escape(task.name)}"><span class="lib" title="${escape(tip)}">${escape(
+            label
           )}</span><span class="bar"><i style="width: ${(share * 100).toFixed(1)}%"></i></span><span class="ops">${ops(
             task.hz
           )}<small>±${task.rme.toFixed(1)}%</small></span></li>`;

@@ -40,3 +40,7 @@ The [docs](https://vitest.igan.dev/docs/) cover benchmarks, profiles, bundle siz
 <a href="https://igan.dev"><img src="https://raw.githubusercontent.com/igan-project/atmospherics/main/brand/logo/igan-banner.svg" alt="igan" height="40"></a>
 
 vitest-report is an [igan](https://igan.dev) library, MIT licensed.
+
+## Benchmark baselines
+
+A benchmark task named `baseline` (an empty function run the same way as the others) measures the harness itself. The report then compares the other tasks by net time per operation, `1 / hz` minus the baseline's, and shows "At the harness floor" when every task is within noise of it. Scenarios without a `baseline` task are compared by `hz`, as before.

@@ -53,6 +53,53 @@ const versus = (name: string, own: number, other: number) => ({
   ].toSorted((a, b) => b.hz - a.hz),
 });
 
+/**
+ * Each task's total time per operation in microseconds, so the numbers read as times.
+ */
+const withBaseline = (name: string, baseline: number | null, own: number, other: number) => ({
+  name: `Scenario > ${name}`,
+  tasks: [
+    ...(baseline === null ? [] : [["baseline", baseline] as const]),
+    ["yugajs", own] as const,
+    ["other", other] as const,
+  ]
+    .map(([task, micros]) => ({
+      name: task,
+      hz: 1e6 / micros,
+      rme: 0.1,
+      mean: micros / 1e3,
+      p99: micros / 1e3,
+      samples: 10,
+      rank: 1,
+    }))
+    .toSorted((a, b) => b.hz - a.hz),
+});
+
+const cardsOf = (...scenarios: ReturnType<typeof withBaseline>[]) => {
+  const benchmarks: BenchmarksReport = {
+    schema: "vitest-report/benchmarks",
+    version: 1,
+    date: "2026-01-01T00:00:00.000Z",
+    files: [
+      {
+        path: "bench/a.bench.ts",
+        project: "",
+        state: "passed",
+        errors: [],
+        tests: scenarios.map((scenario) => ({
+          name: scenario.name,
+          suites: ["Scenario"],
+          state: "passed" as const,
+          errors: [],
+          benchmarks: [scenario],
+        })),
+      },
+    ],
+    unhandledErrors: [],
+  };
+  return page({ meta: null, tests: null, benchmarks, sizes: null }).document;
+};
+
 describe("the report page", () => {
   const { document } = page(reference, {
     title: "yugajs",
@@ -340,6 +387,72 @@ describe("partial reports", () => {
       ["ratio ahead", "1.5× faster than other"],
       ["ratio behind", "2.0× slower than other"],
     ]);
+  });
+
+  describe("a scenario with a baseline task", () => {
+    test("compares net times per operation, not totals", () => {
+      // NOTE: 1100 µs against 1150 µs is a tie, 100 µs against 150 µs net of a 1000 µs floor is 1.5×.
+      const document = cardsOf(withBaseline("net", 1000, 1100, 1150));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "1.5× faster than other, net of the harness floor"
+      );
+      expect(document.querySelector(".card .ratio")?.className).toBe("ratio ahead");
+    });
+
+    test("without the baseline the same totals are a tie", () => {
+      const document = cardsOf(withBaseline("raw", null, 1100, 1150));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe("About as fast as other");
+    });
+
+    test("a slower subject is reported as slower by net time", () => {
+      const document = cardsOf(withBaseline("slow", 1000, 1300, 1100));
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "3.0× slower than other, net of the harness floor"
+      );
+    });
+
+    test("tasks all within noise of the baseline are at the harness floor", () => {
+      // NOTE: Net 5 µs and 8 µs of a 1000 µs floor, under the 2% noise (20 µs).
+      const document = cardsOf(withBaseline("floor", 1000, 1005, 1008));
+      const ratio = document.querySelector(".card .ratio")!;
+      expect(ratio.textContent).toBe("At the harness floor");
+      expect(ratio.className).toBe("ratio even");
+    });
+
+    test("a task faster than the baseline is clamped, not infinite or negative", () => {
+      const document = cardsOf(withBaseline("clamped", 1000, 900, 1500));
+      // NOTE: yugajs's net time clamps to the 20 µs noise, other's is 500 µs.
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "25× faster than other, net of the harness floor"
+      );
+    });
+
+    test("the baseline is labeled, never the rival, and never counted", () => {
+      const document = cardsOf(
+        withBaseline("net", 1000, 1100, 1150),
+        withBaseline("floor", 1000, 1005, 1008)
+      );
+      const rows = [...document.querySelectorAll(".card")[0]!.querySelectorAll(".bars li")];
+      expect(rows.map((row) => row.querySelector(".lib")?.textContent)).toEqual([
+        "baseline (harness floor)",
+        "yugajs",
+        "other",
+      ]);
+      expect(rows[0]?.classList.contains("floor")).toBe(true);
+      expect(document.querySelector("#verdict")?.textContent).toBe("Fastest in 1 of 1 benchmark.");
+    });
+
+    test("a baseline alone, or with a non-finite rate, leaves the scenario unchanged", () => {
+      const alone = withBaseline("alone", 1000, 1100, 1150);
+      alone.tasks = alone.tasks.filter((task) => task.name === "baseline");
+      expect(cardsOf(alone).querySelector(".card .ratio")?.textContent).toBe("Single benchmark");
+
+      const broken = withBaseline("broken", 1000, 1100, 1150);
+      broken.tasks.find((task) => task.name === "baseline")!.hz = 0;
+      expect(cardsOf(broken).querySelector(".card .ratio")?.textContent).toBe(
+        "About as fast as other"
+      );
+    });
   });
 
   test("a test-only report hides the benchmarks section", () => {
