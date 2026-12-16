@@ -24,6 +24,9 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
+    env:
+      # NOTE: Secrets aren't allowed in `if:`, so the token step reads whether the key is set.
+      HAS_IGAIDE: ${{ secrets.IGAIDE_PRIVATE_KEY != '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -36,7 +39,7 @@ jobs:
       # aren't uploaded.
       - name: Igaide token 🔑
         id: app
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.HAS_IGAIDE == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.IGAIDE_CLIENT_ID }}
@@ -61,27 +64,25 @@ jobs:
       # NOTE: The action uploads with `PUT /code-scanning/analysis`, an internal endpoint that only
       # accepts the Actions `GITHUB_TOKEN` (an app token gets a 404, github/codeql-action#2386), so
       # `upload: never` and the CodeQL CLI posts the SARIF to the public `POST /code-scanning/sarifs`.
+      # `post-processed-sarif-path` writes the SARIF the action would upload (PR diff filtered,
+      # fingerprinted, with the category as `automationDetails`) as `upload.sarif`.
       - name: Analyze 🔍
         id: analyze
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}
           upload: never
+          post-processed-sarif-path: ${{ runner.temp }}/codeql-sarif
 
       - name: Upload results as Igaide 📤
         if: steps.app.outputs.token
         env:
           CODEQL: ${{ steps.init.outputs.codeql-path }}
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
-          SARIF_DIR: ${{ steps.analyze.outputs.sarif-output }}
-        # NOTE: `upload-results` has no category option, so it's set on each run like the action does.
+          SARIF_DIR: ${{ runner.temp }}/codeql-sarif
         run: |
-          for sarif in "$SARIF_DIR"/*.sarif; do
-            jq --arg id "/language:${{ matrix.language }}/" '.runs[].automationDetails.id = $id' "$sarif" > "$sarif.tmp"
-            mv "$sarif.tmp" "$sarif"
-            "$CODEQL" github upload-results \
-              --repository="$GITHUB_REPOSITORY" \
-              --ref="$GITHUB_REF" \
-              --commit="$GITHUB_SHA" \
-              --sarif="$sarif"
-          done
+          "$CODEQL" github upload-results \
+            --repository="$GITHUB_REPOSITORY" \
+            --ref="$GITHUB_REF" \
+            --commit="$GITHUB_SHA" \
+            --sarif="$SARIF_DIR/upload.sarif"
