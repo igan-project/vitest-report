@@ -65,7 +65,8 @@
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
     "typescript": "tsc",
-    "check": "pnpm format:check && pnpm lint && pnpm spell && pnpm knip && pnpm typescript && pnpm test",
+    "package:check": "publint && attw --pack --profile esm-only",
+    "check": "pnpm format:check && pnpm lint && pnpm spell && pnpm knip && pnpm typescript && pnpm test && pnpm package:check",
     "changeset": "changeset",
     "release": "pnpm build && changeset publish"
   },
@@ -73,6 +74,7 @@
     "tinybench": "^6.2.5"
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "0.18.6",
     "@changesets/cli": "3.0.3",
     "@types/node": "25.9.9",
     "cspell": "10.3.6",
@@ -81,6 +83,7 @@
     "oxfmt": "0.72.0",
     "oxlint": "1.87.0",
     "pkg-pr-new": "0.0.91",
+    "publint": "0.3.25",
     "tsdown": "0.23.1",
     "typescript": "7.0.2",
     "vitest": "5.0.3"

@@ -1,0 +1,45 @@
+name: Pull Request Title 🏷️
+# NOTE: `pull_request_target` runs with the base branch's workflow and never checks out or runs the pull
+# request's code, it only reads the title through the API.
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] no checkout, no PR code run, `permissions: {}`, only the title is read
+    types:
+      - opened
+      - edited
+      - synchronize
+      - reopened
+
+permissions: {}
+
+jobs:
+  title:
+    runs-on: ubuntu-latest
+    permissions: {}
+
+    steps:
+      - name: Token 🔑
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.IGAIDE_CLIENT_ID }}
+          private-key: ${{ secrets.IGAIDE_PRIVATE_KEY }}
+          permission-pull-requests: read
+
+      - name: Check Title ✅
+        uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        with:
+          # NOTE: The standard Conventional Commits types, scopes are allowed but not required.
+          types: |
+            feat
+            fix
+            docs
+            style
+            refactor
+            perf
+            test
+            build
+            ci
+            chore
+            revert
+        env:
+          GITHUB_TOKEN: ${{ steps.token.outputs.token }}
