@@ -7,9 +7,9 @@ on:
 # NOTE: One release at a time, a newer push waits instead of racing the publish.
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
+# NOTE: The app's token pushes and opens the pull request, `GITHUB_TOKEN` only checks out.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
   # NOTE: npm trusted publishing (OIDC), no `NPM_TOKEN` secret. Also signs the provenance statement.
   id-token: write
 
@@ -18,6 +18,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Igaide token 🔑
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.IGAIDE_CLIENT_ID }}
+          private-key: ${{ secrets.IGAIDE_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Checkout 📥
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,10 +55,12 @@ jobs:
       - name: Version or Publish 📦
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
+          # NOTE: The action ignores a `GITHUB_TOKEN` variable, the token goes in here. It pushes the
+          # version commit and the tags through the API, as the app.
+          github-token: ${{ steps.app.outputs.token }}
           version-script: pnpm changeset version
           publish-script: pnpm release
           pr-title: "chore: version packages"
           commit-message: "chore: version packages"
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NPM_CONFIG_PROVENANCE: true
