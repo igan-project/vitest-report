@@ -39,6 +39,7 @@ jobs:
           command: |
             pnpm typescript
             pnpm build
+      # NOTE: `package:check` inspects the built `dist`, so it has to run after the build step above.
       # NOTE: ESM-only package, so `attw` runs with `--profile esm-only` (ignores the CommonJS and node10 resolutions).
       - run:
           name: Package Exports 🧐
