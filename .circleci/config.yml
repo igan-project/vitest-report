@@ -39,6 +39,10 @@ jobs:
           command: |
             pnpm typescript
             pnpm build
+      # NOTE: ESM-only package, so `attw` runs with `--profile esm-only` (ignores the CommonJS and node10 resolutions).
+      - run:
+          name: Package Exports 🧐
+          command: pnpm package:check
       - persist_to_workspace:
           root: .
           paths:
