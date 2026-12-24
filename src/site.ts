@@ -52,14 +52,19 @@ const readData = async <T>(outDir: string, name: string): Promise<T | null> => {
  * keeps what earlier runs said.
  */
 const writeBanner = async (outDir: string, config: PageConfig, pageDir: URL): Promise<void> => {
-  const [meta, tests, benchmarks, sizes] = await Promise.all([
-    readData<Meta>(outDir, "meta"),
+  const known = await readData<Meta>(outDir, "meta");
+  // NOTE: What an earlier run said goes first (a merge copies it too), so nothing stale stays when
+  // the rest fails.
+  const { summary: _, ...meta } = known ?? ({} as Meta);
+  if (known?.summary !== undefined)
+    await writeFile(join(outDir, "meta.json"), JSON.stringify(meta));
+  const [tests, benchmarks, sizes] = await Promise.all([
     readData<TestsReport>(outDir, "tests"),
     readData<BenchmarksReport>(outDir, "benchmarks"),
     readData<SizesReport>(outDir, "sizes"),
   ]);
   const summary = summarize({ config, tests, benchmarks, sizes });
-  if (meta)
+  if (known)
     await writeFile(
       join(outDir, "meta.json"),
       JSON.stringify({ ...meta, summary: summary.sentence })
@@ -70,7 +75,7 @@ const writeBanner = async (outDir: string, config: PageConfig, pageDir: URL): Pr
     ["grain", "fleck", "jaw-a", "jaw-b"].map(picture)
   );
   const pictures = { grain: grain!, fleck: fleck!, "jaw-a": fixed!, "jaw-b": sliding! };
-  await writeFile(join(outDir, "banner.svg"), drawBanner(summary, config, meta, pictures));
+  await writeFile(join(outDir, "banner.svg"), drawBanner(summary, config, known, pictures));
 };
 
 /**
@@ -115,7 +120,7 @@ export const writeSite = async (
     await writeBanner(outDir, page, pageDir);
   } catch (error) {
     // NOTE: The banner of an earlier run would say something this one doesn't, so it goes too.
-    await rm(join(outDir, "banner.svg"), { force: true });
+    await rm(join(outDir, "banner.svg"), { force: true }).catch(() => {});
     warn(
       `vitest-report: the banner couldn't be drawn, the report is complete without it. ${error}`
     );

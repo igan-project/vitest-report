@@ -165,7 +165,10 @@ export const summarize = (data: SummaryData): Summary => {
 
   const facts = [
     ...(races.compared
-      ? [`first in ${count(races.first)} of ${plural(races.compared, "benchmark")}`]
+      ? [
+          `first in ${count(races.first)} of ${plural(races.compared, "benchmark")}`,
+          ...(races.close ? [`${count(races.close)} too close to call`] : []),
+        ]
       : []),
     ...(races.total && !races.compared ? [plural(races.total, "benchmark")] : []),
     ...(counts.total ? [`${plural(counts.passed, "test")} passed`] : []),

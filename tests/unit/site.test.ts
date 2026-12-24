@@ -52,10 +52,13 @@ describe("writeSite", () => {
     expect(existsSync(join(outDir, "index.html"))).toBe(true);
   });
 
-  test("damaged data doesn't fail the run either", async () => {
+  test("damaged data doesn't fail the run either, and leaves no old sentence", async () => {
     await write();
+    await writeFile(join(outDir, "meta.json"), JSON.stringify({ ...meta, summary: "old" }));
     await writeFile(join(outDir, "tests.json"), "{nope");
     expect(await write()).toHaveLength(1);
+    expect(JSON.parse(await readFile(join(outDir, "meta.json"), "utf8"))).toEqual(meta);
+    expect(existsSync(join(outDir, "banner.svg"))).toBe(false);
     expect(existsSync(join(outDir, "index.html"))).toBe(true);
   });
 });

@@ -23,6 +23,7 @@ michaelhazan
 microtask
 Nikolajsen
 nojekyll
+oklch
 parsererror
 squarified
 squarify

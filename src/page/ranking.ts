@@ -11,10 +11,10 @@ export interface Floor {
 }
 
 /**
- * Whether a task has a usable rate and margin of error. A broken task (zero or non-finite `hz` or
- * `rme`) is never compared by net time.
+ * Whether a task has a usable rate and margin of error. A broken task (zero, null or non-finite
+ * `hz` or `rme`: JSON writes the last as null) is shown, but never compared.
  */
-const usable = (task: BenchmarkTask): boolean =>
+export const usable = (task: BenchmarkTask): boolean =>
   task.hz > 0 && Number.isFinite(task.hz) && Number.isFinite(task.rme);
 
 /**
@@ -211,9 +211,9 @@ export const rank = (
 ): Ranking => {
   const named = floorName ? tasks.find((task) => task.name === floorName) : undefined;
   const floor = floorOf(tasks, floorName);
-  const contenders = (
-    named ? tasks.filter((task) => task !== named && (!floor || usable(task))) : tasks
-  ).toSorted((a, b) => b.hz - a.hz);
+  const contenders = tasks
+    .filter((task) => task !== named && usable(task))
+    .toSorted((a, b) => b.hz - a.hz);
   const nets = floor ? netTimes(contenders, floor) : null;
   const speed = (task: BenchmarkTask): number => (nets ? 1 / nets.get(task)! : task.hz);
   const close = (a: BenchmarkTask, b: BenchmarkTask) => tied(a, b, floor, nets);

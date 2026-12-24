@@ -14,7 +14,7 @@ import type {
   TestEntry,
   TestsReport,
 } from "../schema.js";
-import { clamped, type Duel, isVariant, rank, type Ranking } from "./ranking.js";
+import { clamped, type Duel, isVariant, rank, type Ranking, usable } from "./ranking.js";
 import { digits, sizeOf, tall, wide } from "./showcase.js";
 import {
   count,
@@ -42,6 +42,10 @@ export interface ReportData {
    * Data files that are there but couldn't be read.
    */
   unread?: string[];
+  /**
+   * Whether the reader already scrolled or pressed a key while the data loaded.
+   */
+  moved?: boolean;
 }
 
 const ops = (value: number): string =>
@@ -164,7 +168,7 @@ const topOf = (
     return `<section class="poster paper"><div class="wrap"><h1 class="plain" id="verdict">${escape(verdict)}</h1>${notes}<div class="facts"><p id="run">${run}</p></div></div></section>`;
   const facts = [
     ...(score.counts === "benchmarks" && tests.total
-      ? [`${count(tests.passed)} tests passed`]
+      ? [`${plural(tests.passed, "test")} passed`]
       : []),
     ...(skipped ? [skipped] : []),
     ...(benchmarks.close
@@ -463,10 +467,12 @@ export const render = (
   // NOTE: A link to a closed list opens it.
   const openTarget = () => {
     const id = win?.location.hash.slice(1);
-    const target = id ? doc.getElementById(id) : null;
-    if (target?.tagName !== "DETAILS") return;
+    // NOTE: A `#kind=` link is about the benchmarks, whatever kind it names.
+    const target = id ? doc.getElementById(id.startsWith("kind=") ? "bill" : id) : null;
+    if (target?.tagName !== "DETAILS") return target;
     (target as HTMLDetailsElement).open = true;
     target.scrollIntoView?.({ block: "center" });
+    return null;
   };
   win?.addEventListener("hashchange", openTarget);
 
@@ -568,11 +574,12 @@ export const render = (
             floor && counted
               ? `${task.name}: ${clamped(task, floor) ? "≤ " : ""}${(1e9 / speed(task)).toFixed(1)} ns net per operation`
               : label;
+          const rate = usable(task)
+            ? `${ops(task.hz)} <small>±${task.rme.toFixed(1)}%</small>`
+            : "no result";
           return `<li${classes ? ` class="${classes}"` : ""} data-task="${escape(task.name)}"><span class="lib" title="${escape(tip)}">${escape(
             label
-          )}</span><span class="bar-line"><i style="width: ${(share * 100).toFixed(1)}%"></i></span><span class="ops">${ops(
-            task.hz
-          )} <small>±${task.rme.toFixed(1)}%</small></span></li>`;
+          )}</span><span class="bar-line"><i style="width: ${(share * 100).toFixed(1)}%"></i></span><span class="ops">${rate}</span></li>`;
         })
         .join("");
       const places = Array.from({ length: columns }, (_, index) => {
@@ -867,10 +874,12 @@ export const render = (
       if (!kind || !compared) return;
       ($("outcome") as HTMLSelectElement).value = kind;
       search();
-      $("bill").scrollIntoView?.();
     };
     kindFromHash();
-    win?.addEventListener("hashchange", kindFromHash);
+    win?.addEventListener("hashchange", () => {
+      kindFromHash();
+      if (win.location.hash.startsWith("#kind=")) $("bill").scrollIntoView?.();
+    });
 
     // NOTE: Profiles come after the page is drawn (`profiles.json` is the largest file), each
     // profiled row gets a button that opens its flame graph. They match benchmarks by file, project
@@ -1113,7 +1122,9 @@ export const render = (
     )}</nav>${meta ? `<p>Node ${escape(meta.node)}, Vitest ${escape(meta.vitest)}</p>` : ""}</div>`;
 
   doc.body.classList.remove("loading");
-  openTarget();
+  // NOTE: The browser looked for a link's target before there was one, so the page goes there now. A
+  // reader who already moved stays where they are.
+  if (!data.moved) openTarget()?.scrollIntoView?.();
   if (profiles) attachProfiles?.(profiles);
   return { attachProfiles: (report) => attachProfiles?.(report) };
 };
@@ -1491,6 +1502,9 @@ const load = async <T>(name: string, unread: string[]): Promise<T | null> => {
 export const start = async (doc: Document = document): Promise<void> => {
   const config = JSON.parse(doc.getElementById("report-config")?.textContent ?? "{}") as PageConfig;
   const unread: string[] = [];
+  let moved = false;
+  for (const type of ["wheel", "touchmove", "pointerdown", "keydown"])
+    doc.addEventListener(type, () => (moved = true), { once: true, passive: true });
   const profiles = load<ProfilesReport>("profiles.json", []);
   const [meta, tests, benchmarks, sizes] = await Promise.all([
     load<Meta>("meta.json", unread),
@@ -1498,7 +1512,7 @@ export const start = async (doc: Document = document): Promise<void> => {
     load<BenchmarksReport>("benchmarks.json", unread),
     load<SizesReport>("sizes.json", unread),
   ]);
-  const view = render(doc, { config, meta, tests, benchmarks, sizes, unread });
+  const view = render(doc, { config, meta, tests, benchmarks, sizes, unread, moved });
   const report = await profiles;
   if (report?.schema === "vitest-report/profiles") view.attachProfiles(report);
 };

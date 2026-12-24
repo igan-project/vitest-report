@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
-import { Window } from "happy-dom";
-import { describe, expect, test } from "vitest";
+import { Element as HappyElement, Window } from "happy-dom";
+import { describe, expect, test, vi } from "vitest";
 import { resolveOptions } from "../../src/options.js";
 import { flameTree, render, type ReportData } from "../../src/page/report.js";
 import type {
@@ -416,6 +416,8 @@ describe("escaping", () => {
     for (const own of document.querySelectorAll("b"))
       expect(own.textContent).not.toContain("onerror");
     expect(document.body.innerHTML).toContain("&lt;img src=x onerror=");
+    // NOTE: Whole again in the attributes too, a quote in a name ends none early.
+    expect(document.querySelector<HTMLElement>(".bars .subject")?.dataset["task"]).toBe(XSS);
   });
 
   test("still lists the failures, the broken file and the broken benchmark", () => {
@@ -1435,4 +1437,167 @@ test("a data file that can't be read is named at the top", () => {
     {}
   );
   expect(doc.querySelector("#top")?.textContent).toContain("tests.json couldn't be read");
+});
+
+describe("the numbers in the top", () => {
+  test("only a first that is too close counts as a close first, pending tests are skipped", () => {
+    const { document: doc } = page(
+      {
+        meta: null,
+        sizes: null,
+        tests: testsReport(
+          [
+            fileOf(
+              "a.test.ts",
+              [],
+              [
+                passing("one"),
+                { ...passing("two"), state: "skipped" },
+                { ...passing("three"), state: "pending" },
+              ]
+            ),
+          ],
+          []
+        ),
+        benchmarks: benchmarksReport(
+          [
+            {
+              ...fileOf("a.bench.ts", [], []),
+              tests: [
+                scenario("close first", [task("mine", 101), task("other", 100)]),
+                scenario("close second", [task("mine", 100), task("other", 101)]),
+                scenario("clear", [task("mine", 300), task("other", 100)]),
+              ],
+            },
+          ],
+          []
+        ),
+      },
+      { subject: "mine" }
+    );
+    expect(textOf(doc, "#top .facts")).toContain("1 test passed, 2 skipped, 1 first too close");
+    expect(textOf(doc, "#key")).toContain("too close to call, 2");
+  });
+});
+
+describe("a benchmark without a usable rate", () => {
+  test("shows no result, and the rest of the page is there", () => {
+    const { document: doc } = page(
+      {
+        meta: null,
+        tests: null,
+        sizes: null,
+        benchmarks: benchmarksReport(
+          [
+            {
+              ...fileOf("a.bench.ts", [], []),
+              tests: [
+                scenario("broken", [
+                  task("mine", 100),
+                  { ...task("other", 1), hz: null, rme: null } as unknown as BenchmarkTask,
+                ]),
+                scenario("fine", [task("mine", 300), task("other", 100)]),
+              ],
+            },
+          ],
+          []
+        ),
+      },
+      { subject: "mine" }
+    );
+    expect(textOf(doc, "#verdict")).toBe("First in 1 of 1 benchmark.");
+    expect(textOf(doc, '.bars [data-task="other"] .ops')).toBe("no result");
+    expect(textOf(doc, ".card .result")).toBe("nothing to compare");
+  });
+});
+
+const labels = (factor: number) => {
+  const { document: doc } = page(
+    {
+      meta: null,
+      tests: null,
+      sizes: null,
+      benchmarks: benchmarksReport(
+        [
+          {
+            ...fileOf("a.bench.ts", [], []),
+            tests: [scenario("one", [task("mine", 100 * factor), task("other", 100)])],
+          },
+        ],
+        []
+      ),
+    },
+    { subject: "mine" }
+  );
+  doc.querySelector<HTMLElement>(".card h4 button")!.click();
+  return [...doc.querySelectorAll(".gauge .rule b")].map((label) => label.textContent);
+};
+
+describe("the caliper in an opened result", () => {
+  test("leaves out a number that the jaw would cover", () => {
+    expect(labels(2.5)).toEqual(["1×", "10×"]);
+    expect(labels(9)).toEqual(["1×"]);
+  });
+});
+
+describe("links into the page", () => {
+  const benchmarks = benchmarksReport(
+    [
+      {
+        ...fileOf("a.bench.ts", [], []),
+        tests: [
+          scenario("ahead", [task("mine", 300), task("one", 100)]),
+          scenario("behind", [task("mine", 100), task("one", 300)]),
+        ],
+      },
+    ],
+    []
+  );
+  /**
+   * The ids the page scrolls to while it renders.
+   */
+  const scrolled = (hash: string, moved = false): string[] => {
+    const ids: string[] = [];
+    const spy = vi
+      .spyOn(HappyElement.prototype, "scrollIntoView")
+      .mockImplementation(function (this: { id: string }) {
+        ids.push(this.id);
+      });
+    try {
+      page(
+        {
+          meta: null,
+          tests: testsReport([fileOf("a.test.ts", [], [passing("one")])], []),
+          sizes: reference.sizes,
+          benchmarks,
+          moved,
+        },
+        { subject: "mine" },
+        `http://localhost/${hash}`
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    return ids;
+  };
+
+  test.each(["benchmarks", "tests", "size"])("#%s goes there once the data is in", (id) => {
+    expect(scrolled(`#${id}`)).toEqual([id]);
+  });
+
+  test("a reader who already moved stays, and so does one without a link", () => {
+    expect(scrolled("#size", true)).toEqual([]);
+    expect(scrolled("")).toEqual([]);
+    expect(scrolled("#no-such-place")).toEqual([]);
+  });
+
+  test("a #kind= link shows only those results on load", () => {
+    const { document: doc } = page(
+      { meta: null, tests: null, sizes: null, benchmarks },
+      { subject: "mine" },
+      "http://localhost/#kind=behind"
+    );
+    expect((doc.getElementById("outcome") as HTMLSelectElement).value).toBe("behind");
+    expect(doc.querySelectorAll(".card:not([hidden])")).toHaveLength(1);
+  });
 });

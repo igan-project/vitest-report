@@ -15,11 +15,19 @@ const task = (name: string, hz: number, rme = 0.1): BenchmarkTask => ({
 const near = (mine: number, other: number) =>
   rank([task("mine", mine, 10), task("other", other, 10)], "mine", null);
 
+const net = (exact: number, unsure: number) =>
+  rank(
+    [task("nothing", 1e9), task("mine", 5e8, exact), task("other", 1e9 / 2.2, unsure)],
+    "mine",
+    "nothing"
+  ).best?.outcome;
+
 describe("isVariant", () => {
   test("is the subject's name with something in brackets after it", () => {
     expect(isVariant("mine (fr)", "mine")).toBe(true);
     expect(isVariant("mine", "mine")).toBe(false);
     expect(isVariant("mine-fast", "mine")).toBe(false);
+    expect(isVariant("mine (fr) and more", "mine")).toBe(false);
     expect(isVariant("other (mine)", "mine")).toBe(false);
     expect(isVariant("mine (fr)", null)).toBe(false);
   });
@@ -47,6 +55,29 @@ describe("rank", () => {
   test("a tie counts for the side that measured faster", () => {
     expect(rank([task("mine", 101, 5), task("other", 100, 5)], "mine", null).first).toBe(true);
     expect(rank([task("mine", 100, 5), task("other", 101, 5)], "mine", null).first).toBe(false);
+  });
+
+  test("the subject is first at the very same rate, in any order", () => {
+    const tasks = [task("other", 100), task("mine", 100)];
+    expect(rank(tasks, "mine", null).first).toBe(true);
+    expect(rank(tasks.toReversed(), "mine", null).first).toBe(true);
+  });
+
+  test("above the floor, both margins of error count for a tie", () => {
+    expect(net(1, 10)).toBe("tie");
+    expect(net(10, 1)).toBe("tie");
+    expect(net(1, 1)).toBe("ahead");
+  });
+
+  test("a task without a usable rate or margin of error is never compared", () => {
+    const broken = [0, null, Number.POSITIVE_INFINITY] as number[];
+    for (const hz of broken) {
+      const { best, contenders } = rank([task("mine", 100), task("other", hz)], "mine", null);
+      expect(best).toBeNull();
+      expect(contenders.map(({ name }) => name)).toEqual(["mine"]);
+    }
+    const unsure = task("other", 50, null as unknown as number);
+    expect(rank([task("mine", 100), unsure], "mine", null).best).toBeNull();
   });
 
   test("a factor that rounds to 1.0 is a tie however exact the numbers are", () => {

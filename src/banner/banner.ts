@@ -20,13 +20,14 @@ const NAMED = 3;
 const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
 
 /**
- * Text on one line without characters that XML forbids or that reorder what follows.
+ * Text on one line without characters that XML forbids or that reorder what follows. The two that
+ * join and separate letters (U+200C and U+200D) stay, Persian and many emoji need them.
  */
 const clean = (text: string): string =>
   text
     .toWellFormed()
     .replace(/\s+/g, " ")
-    .replace(/[\p{Cc}\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\uFFFE\uFFFF]/gu, "")
+    .replace(/[\p{Cc}\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF\uFFFE\uFFFF]/gu, "")
     .trim();
 
 /**
@@ -111,7 +112,7 @@ const caption = (left: string, right: string): string => {
 };
 
 const passing = (summary: Summary, config: PageConfig, commit: string): string => {
-  const { score, size, tests } = summary;
+  const { score, size, tests, benchmarks } = summary;
   const facts = [
     ...(tests.total && score?.counts !== "tests" ? [`${plural(tests.passed, "test")} passed`] : []),
     ...(commit ? [commit] : []),
@@ -125,15 +126,20 @@ const passing = (summary: Summary, config: PageConfig, commit: string): string =
     score.counts === "tests"
       ? `Tests passed in ${config.title}`
       : `Benchmarks ${config.subject ?? config.title} is first in`;
+  const close =
+    score.counts === "benchmarks" && benchmarks.close
+      ? ` (${count(benchmarks.close)} too close to call)`
+      : "";
+  const said = (note: string) =>
+    size === null ? `${what}${note}` : `${what}${note}, and its size, brotlied`;
+  // NOTE: Left out where a long name would make the line too small. `summary` always has it.
+  const fits = line(said(close), 24).width + line(facts, 24).width + 40 <= WIDTH - EDGE * 2;
   // NOTE: The ruler's numbers are the only text in the drawing.
   const top = wide(score.first, score.of, size).replace(
     /<text x="([\d.-]+)" y="([\d.-]+)" font-size="([\d.]+)">([\d.]+)<\/text>/g,
     (_, x, y, height, text) => place(line(text, Number(height)), Number(x), Number(y))
   );
-  return (
-    inset(top, EDGE, 24, WIDTH - EDGE * 2, 440) +
-    caption(size === null ? what : `${what}, and its size, brotlied`, facts)
-  );
+  return inset(top, EDGE, 24, WIDTH - EDGE * 2, 440) + caption(said(fits ? close : ""), facts);
 };
 
 const failing = (summary: Summary, config: PageConfig, commit: string): string => {
@@ -192,10 +198,12 @@ export const drawBanner = (
     /\.\/assets\/(jaw-[ab])\.png/g,
     (_, name: "jaw-a" | "jaw-b") => pictures[name]
   );
-  // NOTE: The accent is any CSS color the project wrote, `escape` keeps it inside its attribute.
+  // NOTE: The accent is any CSS color the project wrote, `escape` keeps it inside its attribute. Like
+  // on the page, one too light for the paper is drawn darker.
+  const accent = `fill="${escape(config.theme.accent)}" style="fill:oklch(from ${escape(config.theme.accent)} min(l, 0.6) c h)"`;
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${WIDTH} ${HEIGHT}" width="${WIDTH}" height="${HEIGHT}" role="img" aria-labelledby="t" fill="${red ? "#fff" : "#141214"}" font-family="system-ui, sans-serif"><title id="t">${escape(clean(summary.sentence))}</title><defs>${
     red ? "" : tile("grain", 200, pictures.grain)
   }${tile("fleck", 320, pictures.fleck)}<mask id="flecks" maskUnits="userSpaceOnUse" x="-${WIDTH}" y="-${WIDTH}" width="${WIDTH * 3}" height="${WIDTH * 3}" style="mask-type:alpha"><rect x="-${WIDTH}" y="-${WIDTH}" width="${WIDTH * 3}" height="${WIDTH * 3}" fill="url(#fleck)"/></mask></defs><style>.cut{mask:url(#flecks)}.first{fill:#007a48}.beam{fill:#e4e2dc;stroke:#141214}.beam g{stroke:none;fill:#141214}.rod{fill:#141214}</style><rect width="${WIDTH}" height="${HEIGHT}" fill="${red ? "#a63c00" : "#e4e2dc"}"/>${
     red ? "" : `<rect width="${WIDTH}" height="${HEIGHT}" fill="url(#grain)"/>`
-  }${body.replaceAll('class="cut size"', `class="cut size" fill="${escape(config.theme.accent)}"`)}</svg>\n`;
+  }${body.replaceAll('class="cut size"', () => `class="cut size" ${accent}`)}</svg>\n`;
 };
