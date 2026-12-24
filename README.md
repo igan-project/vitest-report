@@ -52,7 +52,7 @@ printf '[![%s](%s/banner.svg)](%s/)\n' "$(jq -r .summary site/meta.json)" "$url"
 gh pr comment "$PR_NUMBER" --body-file comment.md
 ```
 
-A banner that can't be drawn is a warning and never fails the run. The report then has no `banner.svg`, so check for the file before you link to it.
+The banner is drawn when a run writes the report, so run `vitest-report size` before the tests to have the size on it. A banner that can't be drawn is a warning and never fails the run. The report then has no `banner.svg`, so check for the file before you link to it.
 
 ## Merging
 

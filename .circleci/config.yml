@@ -59,27 +59,47 @@ jobs:
           name: Test 🧪
           command: pnpm vitest run
 
-  pages:
+  # NOTE: The package reports on itself, the published page doubles as the README's live demo.
+  reports:
     executor: node
     steps:
       - pre
       - attach_workspace:
           at: .
-      # NOTE: The package reports on itself, the published page doubles as the README's live demo.
-      - run:
-          name: Test Report 🧾
-          # NOTE: `|| true` so failing tests are still published, the `test` job gates the build.
-          command: REPORT=1 pnpm vitest run || true
+      # NOTE: Before the tests, so the banner they draw has the size.
       - run:
           name: Size Map 📦
           command: |
             pnpm tsdown --sourcemap -d .size
             node dist/cli.js size .size/index.js --out site
       - run:
-          name: Publish Report 🚀
-          # NOTE: To the `igan-reports` R2 bucket, served at https://vitest.igan.dev/vitest-report/ by
-          # atmospherics' `igan-reports` Worker. The credentials come from the `igan-reports` context.
-          command: .circleci/upload-reports.sh vitest-report "${CIRCLE_SHA1}" site --latest
+          name: Test Report 🧾
+          # NOTE: `|| true` so failing tests are still published, the `test` job gates the build.
+          command: REPORT=1 pnpm vitest run || true
+      # NOTE: Only `site/` moves on to `deploy-reports`, the job with the R2 credentials.
+      - persist_to_workspace:
+          root: .
+          paths:
+            - site
+
+  # NOTE: Kept apart from `reports`: no packages are installed and no project code runs here, so a
+  # compromised dependency (on an unreviewed branch, a Renovate update) never runs next to the R2
+  # credentials. `report-comment.yaml` waits for this job's name.
+  deploy-reports:
+    executor: node
+    steps:
+      - checkout
+      - attach_workspace:
+          at: .
+      - run:
+          name: Publish Reports 🚀
+          # NOTE: To the `igan-reports` R2 bucket, served by atmospherics' `igan-reports` Worker: every
+          # commit's at https://vitest.igan.dev/vitest-report/<sha>/, main's at the root too. The
+          # credentials come from the `igan-reports` context.
+          command: |
+            latest=""
+            if [ "${CIRCLE_BRANCH:-}" = "main" ]; then latest="--latest"; fi
+            .circleci/upload-reports.sh vitest-report "${CIRCLE_SHA1}" site ${latest}
 
 workflows:
   ci:
@@ -89,10 +109,19 @@ workflows:
       - test:
           requires:
             - build
-      - pages:
+      # NOTE: After a failed `test` too, its failing tests are on the page.
+      - reports:
+          requires:
+            - build
+            - test:
+                - success
+                - failed
+      - deploy-reports:
           context: igan-reports
           requires:
-            - test
+            - reports
           filters:
             branches:
-              only: main
+              # NOTE: A forked pull request (its branch is `pull/<number>`) gets no credentials, and
+              # CircleCI fails a job whose context it may not use. Its reports aren't published.
+              ignore: /pull\/[0-9]+/
