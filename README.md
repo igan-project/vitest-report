@@ -1,4 +1,4 @@
-<a href="https://vitest.igan.dev"><img src="https://vitest.igan.dev/og.png" alt="vitest-report: tests, benchmarks and size of every commit" width="100%"></a>
+<a href="https://vitest.igan.dev"><img src="https://raw.githubusercontent.com/igan-project/atmospherics/main/brand/banners/vitest-report.png" alt="vitest-report: tests, benchmarks and bundle size on one page, for every commit" width="100%"></a>
 
 <p align="center">
   <a href="https://vitest.igan.dev/docs/"><b>DOCS</b></a>
