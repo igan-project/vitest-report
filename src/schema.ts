@@ -178,6 +178,12 @@ export interface Meta {
    */
   node: string;
   vitest: string;
+  /**
+   * The report's top in one sentence, e.g. `"yugajs: first in 192 of 230 benchmarks, 9,151 tests
+   * passed, 6.09 kB brotlied"` or `"yugajs: 4 to fix, 3 tests failed, 1 file didn't load"`. The
+   * alternative text for `banner.svg`.
+   */
+  summary?: string;
 }
 
 /**
