@@ -5,6 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title><!--vitest-report:title--> reports</title>
     <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23007a48' d='M0 0H16V16H0Z'/%3E%3Cpath fill='%23ffc400' d='M4.7 8.5L10.2 7.3L11.1 11.4L5.6 12.6Z'/%3E%3Cpath fill='%23fbfaf7' d='M0.6 4.5L20.7 0.2L21.4 3.3L1.3 7.6Z'/%3E%3Cpath fill='%23fbfaf7' d='M0.3 4.1L3.6 3.2L6.5 16.1L5.2 16.6L1.6 10Z'/%3E%3Cpath fill='%23141214' d='M4.7 3.4L5.6 3.2L6 5.2L5.1 5.4Z'/%3E%3Cpath fill='%23141214' d='M6.6 3L7.6 2.8L8 4.7L7 4.9Z'/%3E%3Cpath fill='%23141214' d='M8.5 0.3L10 -0.2L11.1 1.2L13.7 0.7L14.6 6L12.9 6.6L12.5 12.4L11.1 12.7Z'/%3E%3C/svg%3E"
+    />
+    <link
       rel="preload"
       href="./assets/special-gothic.woff2"
       as="font"
@@ -248,8 +253,9 @@
       }
       .skip {
         position: absolute;
-        top: -4rem;
+        top: 0;
         left: var(--gutter);
+        translate: 0 -110%;
         z-index: 20;
         padding: 0.5rem 1rem;
         background: var(--ink);
@@ -257,6 +263,7 @@
       }
       .skip:focus {
         top: 0.5rem;
+        translate: none;
       }
       .chev {
         flex: none;
@@ -300,7 +307,7 @@
         max-width: none;
         min-height: var(--bar);
       }
-      .brand > span {
+      .brand .name {
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -320,9 +327,29 @@
         font: 1.1875rem/1 var(--loud);
         text-decoration: none;
       }
-      .brand svg {
-        width: 1.375rem;
-        color: var(--green);
+      /* The scrap's box is larger than the room it takes, so it never makes the bar higher. */
+      .logo {
+        flex: none;
+        width: 2rem;
+        height: 2rem;
+        margin: -0.3125rem -0.125rem;
+      }
+      .logo svg {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      .brand:is(:hover, :focus-visible) .name {
+        text-decoration: underline 2px;
+        text-underline-offset: 0.2em;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .logo {
+          transition: transform 0.12s cubic-bezier(0.2, 0.8, 0.3, 1);
+        }
+        .brand:is(:hover, :focus-visible) .logo {
+          transform: rotate(-4deg);
+        }
       }
       .title {
         overflow: hidden;
@@ -1506,6 +1533,12 @@
         .bar .wrap {
           column-gap: 0.75rem;
         }
+        .brand {
+          gap: 0.45rem;
+        }
+        .logo {
+          margin-inline: -0.25rem;
+        }
         .bar nav {
           display: none;
         }
@@ -1758,11 +1791,21 @@
     <header class="bar">
       <div class="wrap">
         <a class="brand" href="https://vitest.igan.dev"
-          ><svg viewBox="433 434 1133 1132" fill="currentColor" aria-hidden="true">
-            <path
-              d="M 566 435C493 448 439 506 434 578C433 588 438 1182 439 1183C439 1183 449 1173 461 1161C486 1137 504 1120 549 1079C612 1020 635 994 651 965C677 919 685 860 685 720L685 685 747 685C870 684 914 677 958 655C992 638 1012 619 1084 543C1107 519 1139 485 1154 469C1170 453 1183 439 1183 439C1182 439 958 436 796 435C636 434 576 434 566 435M1242 523C1228 537 1186 577 1153 607C1112 646 1097 660 1082 676C1021 741 1009 787 1009 957L1009 1009 960 1009C782 1009 738 1021 667 1090C658 1100 631 1128 608 1152C585 1176 554 1210 538 1226L510 1255 515 1255C523 1255 808 1258 964 1259C1120 1260 1118 1260 1139 1256C1203 1241 1252 1185 1259 1119C1260 1109 1256 511 1255 510C1255 510 1249 516 1242 523M1549 828C1532 845 1500 876 1459 914C1387 982 1366 1005 1348 1036C1323 1082 1315 1140 1315 1279L1315 1315 1253 1315C1130 1316 1086 1323 1042 1345C1008 1362 988 1381 916 1457C893 1481 861 1515 846 1531C830 1547 817 1561 817 1561C818 1562 1292 1566 1376 1566C1426 1566 1431 1566 1448 1561C1513 1545 1561 1489 1566 1422C1566 1416 1566 1291 1564 1143C1563 995 1562 862 1562 846C1562 830 1562 817 1561 817C1561 817 1556 822 1549 828"
-            /></svg
-          ><span>vitest-report</span></a
+          ><span class="logo" aria-hidden="true"
+            ><svg viewBox="-4 -4 72 72">
+              <path fill="#007a48" d="M5 -3L67 5L64 66L19 61L-3 44Z" />
+              <path fill="#ffc400" d="M22.1 30.9L40.8 26.2L43.6 39.2L24.9 44.2Z" />
+              <path fill="#fbfaf7" d="M8.3 18.8L62.7 6.5L62.4 16.1L10 27Z" />
+              <path fill="#fbfaf7" d="M6.8 18.1L18.3 14.9L27.7 57.7L24 59.2L9.7 36.8Z" />
+              <path fill="#141214" d="M23.4 15.2L25.5 14.7L26.4 19.7L24.7 20.1Z" />
+              <path fill="#141214" d="M28.2 14.1L30.3 13.7L30.9 17.3L29.2 17.7Z" />
+              <path fill="#141214" d="M33 13.1L35.1 12.7L36.1 17.7L34.4 18.1Z" />
+              <path
+                fill="#141214"
+                d="M36.1 4.7L40.8 2.5L44.4 7.4L52.6 6L55.3 22.2L50.4 23.8L47.9 43L44.7 43.3Z"
+              />
+              <path fill="#141214" d="M56.4 8.1L58.5 7.7L59.3 12.2L57.6 12.6Z" /></svg></span
+          ><span class="name">vitest-report</span></a
         >
         <span class="title" id="title"><!--vitest-report:title--></span>
         <nav aria-label="Report">

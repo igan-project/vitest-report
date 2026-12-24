@@ -11,6 +11,7 @@ A new report page.
 - Test files open to a list of their tests with durations, in place of the squares. The slowest and the skipped tests have lists of their own.
 - A light and dark switch, and fonts and pictures that come with the report, in `assets/`. Publish that folder too.
 - Every report also has `banner.svg`, its top as a picture for a pull request comment, and `summary` in `meta.json`, the same in one sentence.
-- The logo and `links` are at the foot of the page, and the title is in the bar at the top.
+- Your logo and `links` are at the foot of the page. The bar at the top has vitest-report's new logo and your title.
+- The browser tab has an icon.
 - A benchmark task without a usable rate shows "no result" and isn't compared. It no longer leaves the page empty.
 - `theme.bandText` has no effect any more.

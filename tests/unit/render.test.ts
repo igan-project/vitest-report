@@ -463,6 +463,27 @@ describe("escaping", () => {
   });
 });
 
+describe("the logos", () => {
+  const empty = { meta: null, tests: null, benchmarks: null, sizes: null };
+
+  test("the tab's icon is a whole picture in the page itself", () => {
+    const [, icon] = template.match(/<link\s+rel="icon"[^>]*href="data:image\/svg\+xml,([^"]*)"/)!;
+    // NOTE: A raw `#` would end the address there, and the picture with it.
+    expect(icon).not.toMatch(/[#<>]/);
+    expect(decodeURIComponent(icon!)).toMatch(/^<svg xmlns='[^']+' viewBox='0 0 16 16'>.*<\/svg>$/);
+  });
+
+  test("a project's own logo is in the footer, the bar keeps vitest-report's", () => {
+    const { document } = page(empty, { title: "acme", logo: "brand/acme.svg" });
+    expect(document.querySelector("footer img")?.getAttribute("src")).toBe("logo.svg");
+    expect(document.querySelector("footer img")?.getAttribute("alt")).toBe("acme");
+    expect(document.querySelectorAll(".brand img")).toHaveLength(0);
+    expect(document.querySelector(".brand")?.textContent?.trim()).toBe("vitest-report");
+    // NOTE: Decoration beside the name, so a screen reader reads the name only.
+    expect(document.querySelector(".brand .logo")?.getAttribute("aria-hidden")).toBe("true");
+  });
+});
+
 describe("partial reports", () => {
   test("a benchmark-only report says the tests are missing and hides the size section", () => {
     const { document } = page({
