@@ -4,6 +4,7 @@ import { describe, expect, test } from "vitest";
 import { resolveOptions } from "../../src/options.js";
 import { flameTree, render, type ReportData } from "../../src/page/report.js";
 import type {
+  BenchmarkTask,
   BenchmarksReport,
   Meta,
   ProfilesReport,
@@ -130,14 +131,13 @@ describe("the report page", () => {
   test("has a headline sentence for tests, benchmarks and size", () => {
     expect(text("#title")).toBe("yugajs");
     expect(text("#verdict")).toMatch(
-      /^[\d,]+ tests passing\. Fastest in \d+ of \d+ benchmarks\. \d+\.\d\d kB brotli\.$/
+      /^First in \d+ of \d+ benchmarks\. [\d,]+ tests passed\. \d+\.\d\d kB brotlied\.$/
     );
   });
 
   test("shows the run and the links", () => {
-    expect(text("#run")).toMatch(
-      /^Commit 4b9561f on main .*, run .* UTC with Node v\d+.* and Vitest 5\.0\.3\.$/
-    );
+    expect(text("#run")).toMatch(/^Commit 4b9561f on main .*, .* UTC$/);
+    expect(text("footer .data p")).toMatch(/^Node v\d+.*, Vitest 5\.0\.3$/);
     expect(document.querySelector("#run a")?.getAttribute("href")).toBe(
       `https://github.com/igan-project/yuga/commit/${reference.meta.sha}`
     );
@@ -149,23 +149,33 @@ describe("the report page", () => {
     ]);
   });
 
-  test("draws one strip per test file and one square per test", () => {
-    expect(document.querySelectorAll("#tests .strip")).toHaveLength(reference.tests.files.length);
-    expect(document.querySelectorAll("#tests .cells i")).toHaveLength(
-      reference.tests.summary.total
+  test("draws one row per test file, which lists every test once it's opened", () => {
+    const rows = [...document.querySelectorAll<HTMLDetailsElement>("#tests .file")];
+    expect(rows).toHaveLength(reference.tests.files.length);
+    expect(document.querySelectorAll("#tests .file li")).toHaveLength(0);
+    for (const row of rows) {
+      row.open = true;
+      row.dispatchEvent(new document.defaultView!.Event("toggle"));
+    }
+    const names = [...document.querySelectorAll("#tests .file li > :first-child")];
+    expect(names.map((name) => name.textContent)).toEqual(
+      reference.tests.files.flatMap((entry) =>
+        entry.tests.map((each) => [...each.suites, each.name].join(" › "))
+      )
     );
+    for (const row of rows) row.open = false;
     expect(document.querySelector("#test-failures")).toBeNull();
   });
 
   test("groups the test files into collapsed folders by their relative path", () => {
-    const folders = [...document.querySelectorAll("#tests details.folder")];
+    const folders = [...document.querySelectorAll("#tests details.fold[data-folder]")];
     expect(folders).toHaveLength(1);
     expect((folders[0] as HTMLDetailsElement).open).toBe(false);
     // NOTE: "tests" only holds "unit", so the two join.
     expect(folders[0]?.querySelector("summary .folder-name")?.textContent).toBe("tests/unit/");
-    expect(folders[0]?.querySelectorAll(".folder-body > .strip")).toHaveLength(3);
-    expect(text("#tests .folder-body .strip .name")).toBe("api.test.ts");
-    expect(document.querySelector("#tests .strip .name")?.getAttribute("title")).toBe(
+    expect(folders[0]?.querySelectorAll(".folder-body > .file")).toHaveLength(3);
+    expect(text("#tests .folder-body .file .name")).toBe("api.test.ts");
+    expect(document.querySelector("#tests .file .name")?.getAttribute("title")).toBe(
       "tests/unit/api.test.ts"
     );
   });
@@ -177,7 +187,7 @@ describe("the report page", () => {
     expect(document.querySelectorAll("#bench-body .card")).toHaveLength(scenarios.length);
     const card = document.querySelector("#bench-body .card")!;
     const rates = [...card.querySelectorAll(".bars li")].map((row) =>
-      row.querySelector(".bar i")!.getAttribute("style")
+      row.querySelector(".bar-line i")!.getAttribute("style")
     );
     expect(rates[0]).toBe("width: 100.0%");
     expect(card.querySelectorAll("li.subject")).toHaveLength(1);
@@ -198,8 +208,10 @@ describe("the report page", () => {
       expect(area.querySelector("summary h3")?.textContent).toBeTruthy();
       expect(area.querySelector("summary .area-summary")?.textContent).toBeTruthy();
     }
-    expect(text("#bench-body summary .area-summary")).toMatch(/^yugajs is fastest in \d+ of \d+$/);
-    expect(document.querySelector("label[for=filter]")?.textContent).toBe("Search benchmarks");
+    expect(text("#bench-body summary .area-summary")).toMatch(/^\d+\/\d+$/);
+    expect(document.querySelector("label:has(#filter)")?.textContent.trim()).toBe(
+      "Find a benchmark"
+    );
   });
 
   test("a section opened by find-in-page stays open after a search, one the search opened closes", () => {
@@ -271,12 +283,13 @@ describe("the report page", () => {
     };
     const areas = [...document.querySelectorAll<HTMLDetailsElement>("#bench-body details.area")];
     const verdict = document.getElementById("verdict")!.textContent;
-    const last = areas.at(-1)!;
+    // NOTE: Its last scenario has a name no other section has.
+    const last = areas.find((area) => area.querySelector("h3")?.textContent === "Display")!;
     const scenario = last.querySelector(".card:last-child h4")!.textContent!;
     const none = document.getElementById("bench-none") as HTMLElement;
 
     // A section the reader opened by hand stays open once the search is cleared.
-    const mine = areas[0]!;
+    const mine = areas.find((area) => area !== last)!;
     mine.open = true;
 
     type(scenario.toUpperCase());
@@ -310,11 +323,11 @@ describe("the report page", () => {
 
   test("shows the size section beside the tests, with a row per file", () => {
     expect((document.getElementById("size") as HTMLElement).hidden).toBe(false);
-    expect(document.getElementById("top")?.classList.contains("split")).toBe(true);
+    expect(document.getElementById("two")?.classList.contains("split")).toBe(true);
     expect(document.querySelectorAll("#size-body tbody tr")).toHaveLength(
       reference.sizes.files.length
     );
-    expect(text(".size-figs")).toMatch(/^5\.89 kB ?minified \+ brotli 14\.66 kB ?minified$/);
+    expect(text("#size-body .sub")).toBe("5.89 kB minified and brotlied, 14.66 kB minified.");
   });
 
   test("ends with the igan banner footer", () => {
@@ -399,9 +412,9 @@ describe("escaping", () => {
 
   test("never turns data into markup", () => {
     expect(document.querySelectorAll("img[onerror]")).toHaveLength(0);
-    expect(document.querySelectorAll("b")).toHaveLength(
-      document.querySelectorAll(".size-figs b").length
-    );
+    // NOTE: The data's own markup is bold and italic text, the page's own bold text never holds it.
+    for (const own of document.querySelectorAll("b"))
+      expect(own.textContent).not.toContain("onerror");
     expect(document.body.innerHTML).toContain("&lt;img src=x onerror=");
   });
 
@@ -409,7 +422,7 @@ describe("escaping", () => {
     expect(document.querySelectorAll("#test-failures li")).toHaveLength(3);
     expect(document.querySelectorAll("#failed-benchmarks li")).toHaveLength(1);
     expect(document.querySelector("#verdict")?.textContent).toMatch(
-      /1 test failing out of 2, 1 error outside tests\. 1 test file failed to load\. Fastest in 1 of 1 benchmark\. 1 benchmark failed\. 0\.05 kB brotli\./
+      /^1 test failed, 1 file didn't load, 1 error outside tests, 1 benchmark failed\. 1 test passed\.$/
     );
     expect(document.title).toBe(`${XSS} reports`);
   });
@@ -434,7 +447,7 @@ describe("escaping", () => {
     const html = renderTemplate(template, config);
     const escaped = "a $&#39; b $` c $&#38; d $1 e $$ f";
     expect(html).toContain(`<title>${escaped} reports</title>`);
-    expect(html).toContain(`<h1 id="title">${escaped}</h1>`);
+    expect(html).toContain(`<span class="title" id="title">${escaped}</span>`);
     expect(html).not.toContain("<!--vitest-report:");
     const json = html.match(/<script type="application\/json" id="report-config">(.*?)<\/script>/);
     expect(JSON.parse(json![1]!)).toEqual(config);
@@ -460,7 +473,7 @@ describe("partial reports", () => {
       /No test results yet/
     );
     expect((document.getElementById("size") as HTMLElement).hidden).toBe(true);
-    expect(document.getElementById("top")?.classList.contains("split")).toBe(false);
+    expect(document.getElementById("two")?.classList.contains("split")).toBe(false);
   });
 
   test("without a subject, cards say which library leads", () => {
@@ -511,8 +524,8 @@ describe("partial reports", () => {
     ]);
 
     expect(ratios).toEqual([
-      ["ratio even", "About as fast as other"],
-      ["ratio even", "About as fast as other"],
+      ["ratio even", "Too close to call with other"],
+      ["ratio even", "Too close to call with other"],
       ["ratio ahead", "1.5× faster than other"],
       ["ratio behind", "2.0× slower than other"],
     ]);
@@ -557,7 +570,9 @@ describe("partial reports", () => {
 
     test("without the baseline the same totals are a tie", () => {
       const document = cardsOf(withBaseline("raw", null, 1100, 1150));
-      expect(document.querySelector(".card .ratio")?.textContent).toBe("About as fast as other");
+      expect(document.querySelector(".card .ratio")?.textContent).toBe(
+        "Too close to call with other"
+      );
     });
 
     test("a slower subject is reported as slower by net time", () => {
@@ -613,7 +628,7 @@ describe("partial reports", () => {
         "other",
       ]);
       expect(rows[0]?.classList.contains("floor")).toBe(true);
-      expect(document.querySelector("#verdict")?.textContent).toBe("Fastest in 1 of 1 benchmark.");
+      expect(document.querySelector("#verdict")?.textContent).toBe("First in 1 of 1 benchmark.");
     });
 
     test("a slow baseline is never a contender, so the others compare by hz", () => {
@@ -631,7 +646,7 @@ describe("partial reports", () => {
       expect(rows[2]?.classList.contains("floor")).toBe(true);
       expect(rows[2]?.classList.contains("best")).toBe(false);
       expect(rows[0]?.classList.contains("best")).toBe(true);
-      expect(rows[2]?.querySelector(".bar i")?.getAttribute("style")).toContain("0.0%");
+      expect(rows[2]?.querySelector(".bar-line i")?.getAttribute("style")).toContain("0.0%");
     });
 
     test("a baseline that a library beats is not ranked against it", () => {
@@ -652,15 +667,13 @@ describe("partial reports", () => {
 
     test("a baseline that a library beats is not counted in the area summary", () => {
       const document = cardsOf(withBaseline("beaten", 1000, 900, 1500));
-      expect(document.querySelector(".area-summary")?.textContent).toBe(
-        "yugajs is fastest in 1 of 1"
-      );
+      expect(document.querySelector(".area-summary")?.textContent).toBe("1/1");
     });
 
     test("a baseline within noise of the fastest is still the floor", () => {
       const document = cardsOf(withBaseline("tied", 1000, 990, 1030));
       expect(document.querySelector(".card .ratio")?.textContent).toBe(
-        "About as fast as other, net of the harness floor"
+        "Too close to call with other, net of the harness floor"
       );
       expect(document.querySelector(".card li.floor")).not.toBeNull();
     });
@@ -670,7 +683,7 @@ describe("partial reports", () => {
       const document = cardsOf(withBaseline("noisy", 1000, 1030, 1100, { own: 30 }));
       const text = document.querySelector(".card .ratio")?.textContent;
       expect(text).not.toContain("3.3×");
-      expect(text).toBe("About as fast as other, net of the harness floor");
+      expect(text).toBe("Too close to call with other, net of the harness floor");
       expect(document.querySelector(".card .ratio")?.className).toBe("ratio even");
     });
 
@@ -702,7 +715,7 @@ describe("partial reports", () => {
         withBaseline("b", 1000, 1100, 1101)
       );
       expect(tie.querySelector(".card .ratio")?.textContent).toBe(
-        "yugajs is about as fast as other, net of the harness floor"
+        "yugajs and other are too close to call, net of the harness floor"
       );
     });
 
@@ -715,18 +728,18 @@ describe("partial reports", () => {
       );
       const ratios = [...document.querySelectorAll(".card .ratio")].map((r) => r.className);
       expect(ratios).toEqual(["ratio even", "ratio even", "ratio ahead", "ratio behind"]);
-      expect(document.querySelector("#verdict")?.textContent).toBe("Fastest in 2 of 4 benchmarks.");
+      expect(document.querySelector("#verdict")?.textContent).toBe("First in 2 of 4 benchmarks.");
     });
 
     test("a noisy faster task is never ordered behind a quiet slower one by the clamp", () => {
       // NOTE: yugajs clamps to its 298 µs noise, other nets 100 µs. The clamp stops at other's net.
       const document = cardsOf(withBaseline("noisy", 1000, 990, 1100, { own: 30 }));
       expect(document.querySelector(".card .ratio")?.textContent).toBe(
-        "About as fast as other, net of the harness floor"
+        "Too close to call with other, net of the harness floor"
       );
-      expect(document.querySelector("#verdict")?.textContent).toBe("Fastest in 1 of 1 benchmark.");
+      expect(document.querySelector("#verdict")?.textContent).toBe("First in 1 of 1 benchmark.");
       expect(document.querySelector(".card li.best")?.getAttribute("data-task")).toBe("yugajs");
-      const widths = [...document.querySelectorAll(".card .bar i")].map((bar) =>
+      const widths = [...document.querySelectorAll(".card .bar-line i")].map((bar) =>
         bar.getAttribute("style")
       );
       expect(widths).toEqual(["width: 100.0%", "width: 0.0%", "width: 100.0%"]);
@@ -783,7 +796,7 @@ describe("partial reports", () => {
       const broken = withBaseline("broken", 1000, 1100, 1150);
       broken.tasks.find((task) => task.name === "baseline")!.hz = 0;
       expect(cardsOf(broken).querySelector(".card .ratio")?.textContent).toBe(
-        "About as fast as other"
+        "Too close to call with other"
       );
     });
   });
@@ -803,8 +816,8 @@ describe("partial reports", () => {
     const empty = renderData({ benchmarks: benchmarksReport([], []) });
     expect((empty.getElementById("benchmarks") as HTMLElement).hidden).toBe(true);
     const failed = renderData({ benchmarks: benchmarksReport([], ["Error: boom"]) });
-    expect((failed.getElementById("benchmarks") as HTMLElement).hidden).toBe(false);
-    expect(failed.querySelector("#failed-benchmarks")).not.toBeNull();
+    expect((failed.getElementById("benchmarks") as HTMLElement).hidden).toBe(true);
+    expect(failed.querySelector("#top #failed-benchmarks")).not.toBeNull();
   });
 
   test("an empty report says so", () => {
@@ -858,12 +871,13 @@ const file = (path: string, state: "passed" | "failed" = "passed", project = "")
   tests: [{ name: "t", suites: [], state, errors: state === "failed" ? ["boom"] : [] }],
 });
 const folders = (doc: Document) =>
-  [...doc.querySelectorAll("#tests details.folder")].map((folder) => ({
+  [...doc.querySelectorAll("#tests details.fold[data-folder]")].map((folder) => ({
     name: folder.querySelector(":scope > summary .folder-name")?.textContent,
     count: folder.querySelector(":scope > summary .folder-count")?.textContent,
     open: (folder as HTMLDetailsElement).open,
-    parent: folder.parentElement?.closest("details.folder")?.querySelector("summary .folder-name")
-      ?.textContent,
+    parent: folder.parentElement
+      ?.closest("details.fold[data-folder]")
+      ?.querySelector("summary .folder-name")?.textContent,
   }));
 
 describe("test folders", () => {
@@ -881,15 +895,15 @@ describe("test folders", () => {
       ),
     });
     expect(folders(doc)).toEqual([
-      { name: "src/", count: "3 tests, 1 failing", open: true, parent: undefined },
-      { name: "a/", count: "2 tests, 1 failing", open: true, parent: "src/" },
+      { name: "src/", count: "3 tests, 1 failed", open: true, parent: undefined },
+      { name: "a/", count: "2 tests, 1 failed", open: true, parent: "src/" },
       { name: "b/c/d/", count: "1 test", open: false, parent: "src/" },
       { name: "e2e/", count: "1 test", open: false, parent: undefined },
     ]);
     expect(
-      [...doc.querySelectorAll("#tests .suite > .strip .name")].map((n) => n.textContent)
+      [...doc.querySelectorAll("#tests .suite > .file .name")].map((n) => n.textContent)
     ).toEqual(["root.test.ts"]);
-    expect(doc.querySelectorAll("#tests .strip")).toHaveLength(5);
+    expect(doc.querySelectorAll("#tests .file")).toHaveLength(5);
   });
 
   test("labels a file with its project when the run had several", () => {
@@ -900,7 +914,7 @@ describe("test folders", () => {
       ),
     });
     expect(folders(doc)).toHaveLength(1);
-    expect([...doc.querySelectorAll("#tests .strip .name")].map((n) => n.textContent)).toEqual([
+    expect([...doc.querySelectorAll("#tests .file .name")].map((n) => n.textContent)).toEqual([
       "[web] a.test.ts",
       "[api] b.test.ts",
     ]);
@@ -921,13 +935,13 @@ describe("failing folders", () => {
       ),
     });
     expect(folders(doc)).toEqual([
-      { name: "src/", count: "2 tests, 1 file failed", open: true, parent: undefined },
-      { name: "a/", count: "1 test, 1 file failed", open: true, parent: "src/" },
-      { name: "b/", count: "0 tests, 1 file failed", open: true, parent: "a/" },
+      { name: "src/", count: "2 tests, 1 file with errors", open: true, parent: undefined },
+      { name: "a/", count: "1 test, 1 file with errors", open: true, parent: "src/" },
+      { name: "b/", count: "0 tests, 1 file with errors", open: true, parent: "a/" },
       { name: "c/", count: "1 test", open: false, parent: "src/" },
       { name: "e2e/", count: "1 test", open: false, parent: undefined },
     ]);
-    expect(doc.querySelector("#tests .folder-count .fail")?.textContent).toBe("1 file failed");
+    expect(doc.querySelector("#tests .folder-count .fail")?.textContent).toBe("1 file with errors");
   });
 
   test("failing tests and a broken file combine, and the folder starts open", () => {
@@ -943,7 +957,7 @@ describe("failing folders", () => {
     expect(folders(doc)).toEqual([
       {
         name: "tests/",
-        count: "2 tests, 1 failing · 1 file failed",
+        count: "2 tests, 1 failed, 1 file with errors",
         open: true,
         parent: undefined,
       },
@@ -966,27 +980,26 @@ describe("errors outside tests and benchmarks", () => {
         ["Error: An unhandled rejection"]
       ),
     });
-    expect(textOf(doc, "#verdict")).toBe("3 tests passing, 2 errors outside tests.");
-    expect(doc.querySelector("#verdict .pass")).toBeNull();
-    expect(doc.querySelector("#verdict a.fail")?.getAttribute("href")).toBe("#test-failures");
+    expect(textOf(doc, "#verdict")).toBe("2 errors outside tests. 3 tests passed.");
+    expect(textOf(doc, "#top h1")).toBe("2 to fix");
     const failures = [...doc.querySelectorAll("#test-failures li")].map((item) =>
       [...item.children].map((child) => child.textContent)
     );
     expect(failures).toEqual([
-      ["tests/hooks.test.ts", "outside any test", "Error: afterAll broke"],
-      ["Unhandled error", "Error: An unhandled rejection"],
+      ["tests/hooks.test.ts", "Error outside any test", "Error: afterAll broke"],
+      ["Unhandled error", "Outside every test", "Error: An unhandled rejection"],
     ]);
   });
 
   test("a clean run still says passing, a single error is singular", () => {
     const clean = renderData({ tests: testsReport([fileOf("a.test.ts", [], [passing("a")])], []) });
-    expect(textOf(clean, "#verdict")).toBe("1 test passing.");
-    expect(clean.querySelector("#verdict .pass")).not.toBeNull();
+    expect(textOf(clean, "#verdict")).toBe("1 test passed.");
+    expect(clean.querySelector("#top")?.textContent).not.toContain("to fix");
 
     const one = renderData({
       tests: testsReport([fileOf("a.test.ts", [], [passing("a")])], ["Error"]),
     });
-    expect(textOf(one, "#verdict")).toBe("1 test passing, 1 error outside tests.");
+    expect(textOf(one, "#verdict")).toBe("1 error outside tests. 1 test passed.");
   });
 
   test("benchmarks count failed benchmarks apart from other errors", () => {
@@ -1006,10 +1019,9 @@ describe("errors outside tests and benchmarks", () => {
         ["Error: An unhandled rejection"]
       ),
     });
-    expect(textOf(both, "#failed-benchmarks h3")).toBe(
-      "1 benchmark failed, 3 errors outside benchmarks"
+    expect(textOf(both, "#verdict")).toBe(
+      "1 benchmark failed, 1 benchmark file didn't load, 2 errors outside benchmarks."
     );
-    expect(textOf(both, "#verdict")).toBe("1 benchmark failed, 3 errors outside benchmarks.");
     expect(both.querySelectorAll("#failed-benchmarks li")).toHaveLength(4);
 
     const failures = renderData({
@@ -1018,13 +1030,11 @@ describe("errors outside tests and benchmarks", () => {
         []
       ),
     });
-    expect(textOf(failures, "#failed-benchmarks h3")).toBe("2 benchmarks failed");
     expect(textOf(failures, "#verdict")).toBe("2 benchmarks failed.");
 
     const errors = renderData({
       benchmarks: benchmarksReport([], ["Error: An unhandled rejection"]),
     });
-    expect(textOf(errors, "#failed-benchmarks h3")).toBe("1 error outside benchmarks");
     expect(textOf(errors, "#verdict")).toBe("1 error outside benchmarks.");
   });
 });
@@ -1122,10 +1132,10 @@ describe("profiles", () => {
     ]);
     // NOTE: Cards get wider so the label leaves the bar its room.
     expect(document.getElementById("bench-body")?.classList.contains("profiled")).toBe(true);
-    expect(rows[0]?.getAttribute("role")).toBe("button");
-    expect(rows[0]?.tabIndex).toBe(0);
-    expect(rows[0]?.getAttribute("aria-label")).toBe(
-      "yugajs, 2.0K operations per second. Open its CPU and memory flame graph for parse"
+    const button = rows[0]?.querySelector(".flame-open");
+    expect(button?.tagName).toBe("BUTTON");
+    expect(button?.getAttribute("aria-label")).toBe(
+      "Profile of yugajs, 2.0K operations per second: CPU and memory flame graph for parse"
     );
     expect([...document.querySelectorAll("#links a")].map((link) => link.textContent)).toEqual(
       expect.arrayContaining(["Flame graphs", "profiles.json"])
@@ -1134,11 +1144,11 @@ describe("profiles", () => {
       "Flame graphs"
     );
     expect(document.getElementById("bench-lede")?.textContent).toMatch(
-      / Click a library for its CPU and memory flame graph\.$/
+      / Open a result and click a library for its CPU and memory flame graph\.$/
     );
 
     // NOTE: A click anywhere on the row opens it, here on the bar.
-    rows[0]!.querySelector<HTMLElement>(".bar")!.click();
+    rows[0]!.querySelector<HTMLElement>(".bar-line")!.click();
     const dialog = document.getElementById("flame") as HTMLDialogElement;
     expect(dialog.hasAttribute("open")).toBe(true);
     expect(document.getElementById("flame-total")?.textContent).toBe(
@@ -1201,10 +1211,7 @@ describe("profiles", () => {
       profiles,
     });
     const dialog = document.getElementById("flame") as HTMLDialogElement;
-    const row = document.querySelector<HTMLElement>('.flame-row[data-task="other"]')!;
-    row.dispatchEvent(
-      new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }) as unknown as Event
-    );
+    document.querySelector<HTMLElement>('.flame-row[data-task="other"] .flame-open')!.click();
     expect(dialog.hasAttribute("open")).toBe(true);
     expect(window.location.hash).toBe("#profile=Scenario%20%3E%20parse/other");
     document.querySelector<HTMLElement>('#flame-tasks [data-task="yugajs"]')!.click();
@@ -1263,7 +1270,9 @@ describe("profiles", () => {
     expect(area.hidden).toBe(false);
     expect(area.open).toBe(true);
     document.getElementById("flame-close")!.click();
-    expect(document.activeElement).toBe(document.querySelector('.flame-row[data-task="other"]'));
+    expect(document.activeElement).toBe(
+      document.querySelector('.flame-row[data-task="other"] .flame-open')
+    );
   });
 
   test("a #profile= link during a search keeps its section open when the search is cleared", () => {
@@ -1320,4 +1329,110 @@ describe("profiles", () => {
     );
     expect(document.getElementById("flame")?.hasAttribute("open")).toBe(false);
   });
+});
+
+const task = (name: string, hz: number): BenchmarkTask => ({
+  name,
+  hz,
+  rme: 0.1,
+  mean: 1000 / hz,
+  p99: 1000 / hz,
+  samples: 100,
+  rank: 1,
+});
+const scenario = (name: string, tasks: BenchmarkTask[]) => ({
+  name,
+  suites: ["Area"],
+  state: "passed" as const,
+  errors: [],
+  benchmarks: [{ name: `Area > ${name}`, tasks }],
+});
+
+describe("the opponent and the kind of result", () => {
+  const { document: doc } = page(
+    {
+      meta: null,
+      tests: null,
+      sizes: null,
+      benchmarks: benchmarksReport(
+        [
+          {
+            ...fileOf("a.bench.ts", [], []),
+            tests: [
+              scenario("ahead", [task("mine", 300), task("one", 100), task("two", 200)]),
+              scenario("behind", [task("mine", 100), task("one", 300)]),
+              scenario("alone", [task("mine", 100), task("mine (loose)", 300)]),
+            ],
+          },
+        ],
+        []
+      ),
+    },
+    { subject: "mine" }
+  );
+  const pick = (id: string, value: string) => {
+    const event = new doc.defaultView!.Event("change", { bubbles: true });
+    if (id === "outcome") {
+      (doc.getElementById("outcome") as HTMLSelectElement).value = value;
+      doc.getElementById("outcome")!.dispatchEvent(event);
+      return;
+    }
+    const radio = doc.querySelector<HTMLInputElement>(`#them input[value="${value}"]`)!;
+    radio.checked = true;
+    radio.dispatchEvent(event);
+  };
+  const results = () =>
+    [...doc.querySelectorAll<HTMLElement>(".card")]
+      .filter((card) => !card.hidden)
+      .map((card) => card.querySelector(".result")?.textContent);
+
+  test("a variant of the subject is shown, but isn't compared or offered as an opponent", () => {
+    expect(textOf(doc, "#verdict")).toBe("First in 1 of 2 benchmarks.");
+    expect(results()).toEqual(["1.5× faster", "3.0× slower", "nothing to compare"]);
+    expect(
+      [...doc.querySelectorAll<HTMLInputElement>("#them input")].map((input) => input.value)
+    ).toEqual(["", "one", "two"]);
+  });
+
+  test("picking an opponent compares with that library alone", () => {
+    pick("them", "one");
+    expect(results()).toEqual(["3.0× faster", "3.0× slower", "didn't run"]);
+    pick("them", "two");
+    expect(results()).toEqual(["1.5× faster", "didn't run", "didn't run"]);
+    expect(textOf(doc, ".area-summary")).toBe("1/1");
+    pick("them", "");
+  });
+
+  test("the kind of result filters the list and the chart", () => {
+    pick("outcome", "behind");
+    expect(results()).toEqual(["3.0× slower"]);
+    expect(doc.querySelectorAll("[data-mark]:not([hidden])")).toHaveLength(1);
+    pick("outcome", "");
+    expect(results()).toHaveLength(3);
+  });
+
+  test("a #kind= link shows only those results", () => {
+    const window = doc.defaultView!;
+    window.location.hash = "#kind=behind";
+    window.dispatchEvent(new window.Event("hashchange"));
+    expect(results()).toEqual(["3.0× slower"]);
+    pick("outcome", "");
+  });
+
+  test("a result opens and closes", () => {
+    const button = doc.querySelector<HTMLElement>(".card h4 button")!;
+    button.click();
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(doc.querySelectorAll(".card.open")).toHaveLength(1);
+    button.click();
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+  });
+});
+
+test("a data file that can't be read is named at the top", () => {
+  const { document: doc } = page(
+    { meta: null, tests: null, benchmarks: null, sizes: null, unread: ["tests.json"] },
+    {}
+  );
+  expect(doc.querySelector("#top")?.textContent).toContain("tests.json couldn't be read");
 });

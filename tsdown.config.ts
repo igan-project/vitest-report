@@ -11,6 +11,7 @@ export default defineConfig([
     copy: [
       { from: "src/page/index.html", to: "dist/page" },
       { from: "src/page/igan-banner.png", to: "dist/page" },
+      { from: "src/page/assets", to: "dist/page" },
     ],
   },
   {

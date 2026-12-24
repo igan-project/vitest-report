@@ -121,7 +121,7 @@ describe("resolveOptions", () => {
       vitestHtml: "./html/",
     });
     expect(page.descriptions.tests).toBe("Custom.");
-    expect(page.descriptions.size).toMatch(/source map/);
+    expect(page.descriptions.size).toMatch(/^Every byte of the minified bundle/);
   });
 
   test("a custom accent sets the highlights unless they're given", () => {
