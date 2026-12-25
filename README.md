@@ -44,7 +44,9 @@ The top answers the first question: the benchmarks your library is first in, of 
 
 ## The banner
 
-Every report, merged ones too, has its top as a picture beside the page, `banner.svg`, and the same in one sentence, `summary` in `meta.json`. The picture needs no fonts or scripts, so it also shows in a pull request comment:
+<a href="https://vitest.igan.dev/vitest-report/"><img src="https://vitest.igan.dev/vitest-report/banner.svg" alt="The banner of vitest-report's own latest report: its tests that passed, and its bundle size" width="100%"></a>
+
+This one is from vitest-report's own latest run. Every report, merged ones too, has its top as a picture beside the page, `banner.svg`, and the same in one sentence, `summary` in `meta.json`. The picture needs no fonts or scripts, so it also shows in a pull request comment:
 
 ```sh
 url="https://reports.example.com/$GITHUB_SHA"
