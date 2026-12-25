@@ -1,0 +1,107 @@
+name: Report Comment proof
+on:
+  push:
+    branches: [fix/report-comment-403]
+
+permissions: {}
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Fetch from both addresses
+        env:
+          PACKAGE: vitest-report
+          SHA: 87f6329f8093b23b98890efc87d0bfed46d3cfec
+          CONTEXT: "ci/circleci: deploy-reports"
+        run: |
+          for host in https://vitest.igan.dev https://igan-reports.iganprojectcontact.workers.dev; do
+            for file in meta.json banner.svg; do
+              curl --silent --output /dev/null --max-time 20 --write-out "%{http_code} %{content_type} ${host}/${PACKAGE}/${SHA}/${file}\n" "${host}/${PACKAGE}/${SHA}/${file}" || true
+            done
+          done
+
+            short="${SHA:0:7}"
+            url="https://vitest.igan.dev/${PACKAGE}/${SHA}"
+            # NOTE: The script reads the report at the Worker's own address: the same public files, but
+            # igan.dev's bot protection answers a GitHub runner's `curl` with a 403. The comment's links
+            # and image stay on `url`, which browsers and GitHub's image proxy load.
+            files="https://igan-reports.iganprojectcontact.workers.dev/${PACKAGE}/${SHA}"
+            get() { curl --silent --show-error --fail --max-time 20 --retry 2 --proto "=https" "$@"; }
+
+            meta="$(mktemp)"
+            status="$(get --max-filesize 1000000 --output "${meta}" --write-out '%{http_code}' "${files}/meta.json" || true)"
+            # NOTE: The status is checked, as some builds of curl exit with 0 on a 404 when retrying.
+            if [[ "${status}" != 200 ]]; then echo "::warning::GET ${files}/meta.json failed with status ${status}."; fi
+
+            # NOTE: Only letters, digits, spaces and a few signs are kept of the sentence, so nothing in it
+            # can end the attribute, be HTML or Markdown, or mention anyone. Anything but a string is
+            # left out.
+            summary="$(head -c 100000 "${meta}" | jq -rn '
+              first(inputs) | .summary | strings | .[0:1000]
+              | gsub("\\s+"; " ") | gsub("\u0027"; "\u2019")
+              | gsub("[^\\p{L}\\p{N} \u2019.,:()/+%-]"; "") | gsub("//+"; "/")
+              | .[0:200] | gsub("^ +| +$"; "")' 2> /dev/null || true)"
+            banner="$(get --head --output /dev/null --write-out '%{http_code} %{content_type}' "${files}/banner.svg" || true)"
+            if [[ "${banner}" != 200\ * ]]; then echo "::warning::HEAD ${files}/banner.svg failed with status ${banner%% *}."; fi
+
+            if [[ -n "${summary}" && "${banner}" =~ ^200\ image/svg\+xml(;.*)?$ ]]; then
+              report="<a href=\"${url}/\"><img src=\"${url}/banner.svg\" width=\"800\" alt=\"${summary}\"></a>"
+            else
+              report="🧾 Tests, benchmarks and bundle size for ${short}: ${url}/"
+            fi
+            marker="<!-- ${PACKAGE}-reports -->"
+            body="${marker}
+            ${report}
+
+            <sub><a href=\"${url}/\">Report for ${short}</a>. Reports are kept for 30 days.</sub>"
+            printf '%s\n' "--- body ---" "${body}"
+
+      - name: A missing report
+        env:
+          PACKAGE: vitest-report
+          SHA: 0000000000000000000000000000000000000000
+          CONTEXT: "ci/circleci: deploy-reports"
+        run: |
+          for host in https://vitest.igan.dev https://igan-reports.iganprojectcontact.workers.dev; do
+            for file in meta.json banner.svg; do
+              curl --silent --output /dev/null --max-time 20 --write-out "%{http_code} %{content_type} ${host}/${PACKAGE}/${SHA}/${file}\n" "${host}/${PACKAGE}/${SHA}/${file}" || true
+            done
+          done
+
+            short="${SHA:0:7}"
+            url="https://vitest.igan.dev/${PACKAGE}/${SHA}"
+            # NOTE: The script reads the report at the Worker's own address: the same public files, but
+            # igan.dev's bot protection answers a GitHub runner's `curl` with a 403. The comment's links
+            # and image stay on `url`, which browsers and GitHub's image proxy load.
+            files="https://igan-reports.iganprojectcontact.workers.dev/${PACKAGE}/${SHA}"
+            get() { curl --silent --show-error --fail --max-time 20 --retry 2 --proto "=https" "$@"; }
+
+            meta="$(mktemp)"
+            status="$(get --max-filesize 1000000 --output "${meta}" --write-out '%{http_code}' "${files}/meta.json" || true)"
+            # NOTE: The status is checked, as some builds of curl exit with 0 on a 404 when retrying.
+            if [[ "${status}" != 200 ]]; then echo "::warning::GET ${files}/meta.json failed with status ${status}."; fi
+
+            # NOTE: Only letters, digits, spaces and a few signs are kept of the sentence, so nothing in it
+            # can end the attribute, be HTML or Markdown, or mention anyone. Anything but a string is
+            # left out.
+            summary="$(head -c 100000 "${meta}" | jq -rn '
+              first(inputs) | .summary | strings | .[0:1000]
+              | gsub("\\s+"; " ") | gsub("\u0027"; "\u2019")
+              | gsub("[^\\p{L}\\p{N} \u2019.,:()/+%-]"; "") | gsub("//+"; "/")
+              | .[0:200] | gsub("^ +| +$"; "")' 2> /dev/null || true)"
+            banner="$(get --head --output /dev/null --write-out '%{http_code} %{content_type}' "${files}/banner.svg" || true)"
+            if [[ "${banner}" != 200\ * ]]; then echo "::warning::HEAD ${files}/banner.svg failed with status ${banner%% *}."; fi
+
+            if [[ -n "${summary}" && "${banner}" =~ ^200\ image/svg\+xml(;.*)?$ ]]; then
+              report="<a href=\"${url}/\"><img src=\"${url}/banner.svg\" width=\"800\" alt=\"${summary}\"></a>"
+            else
+              report="🧾 Tests, benchmarks and bundle size for ${short}: ${url}/"
+            fi
+            marker="<!-- ${PACKAGE}-reports -->"
+            body="${marker}
+            ${report}
+
+            <sub><a href=\"${url}/\">Report for ${short}</a>. Reports are kept for 30 days.</sub>"
+            printf '%s\n' "--- body ---" "${body}"

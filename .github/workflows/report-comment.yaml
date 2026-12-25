@@ -65,8 +65,9 @@ jobs:
           get() { curl --silent --show-error --fail --max-time 20 --retry 2 --proto "=https" "$@"; }
 
           meta="$(mktemp)"
-          status="$(get --max-filesize 1000000 --output "${meta}" --write-out '%{http_code}' "${files}/meta.json")" ||
-            echo "::warning::GET ${files}/meta.json failed with status ${status}."
+          status="$(get --max-filesize 1000000 --output "${meta}" --write-out '%{http_code}' "${files}/meta.json" || true)"
+          # NOTE: The status is checked, as some builds of curl exit with 0 on a 404 when retrying.
+          if [[ "${status}" != 200 ]]; then echo "::warning::GET ${files}/meta.json failed with status ${status}."; fi
 
           # NOTE: Only letters, digits, spaces and a few signs are kept of the sentence, so nothing in it
           # can end the attribute, be HTML or Markdown, or mention anyone. Anything but a string is
@@ -76,8 +77,8 @@ jobs:
             | gsub("\\s+"; " ") | gsub("\u0027"; "\u2019")
             | gsub("[^\\p{L}\\p{N} \u2019.,:()/+%-]"; "") | gsub("//+"; "/")
             | .[0:200] | gsub("^ +| +$"; "")' 2> /dev/null || true)"
-          banner="$(get --head --output /dev/null --write-out '%{http_code} %{content_type}' "${files}/banner.svg")" ||
-            echo "::warning::HEAD ${files}/banner.svg failed with status ${banner%% *}."
+          banner="$(get --head --output /dev/null --write-out '%{http_code} %{content_type}' "${files}/banner.svg" || true)"
+          if [[ "${banner}" != 200\ * ]]; then echo "::warning::HEAD ${files}/banner.svg failed with status ${banner%% *}."; fi
 
           if [[ -n "${summary}" && "${banner}" =~ ^200\ image/svg\+xml(;.*)?$ ]]; then
             report="<a href=\"${url}/\"><img src=\"${url}/banner.svg\" width=\"800\" alt=\"${summary}\"></a>"
