@@ -40,7 +40,7 @@ The top answers the first question: the benchmarks your library is first in, of 
 - **Your library** is the task named by the `subject` option, by default the package's name. The others in the same benchmark are its opponents.
 - **A task named `subject (variant)`**, for example `yugajs (fr)` or `yugajs (cached)`, is your library in another setting. It is shown, but it is never an opponent. A benchmark with no other library isn't counted.
 - **Too close to call** is a difference within the two margins of error, or one that rounds to 1.0×. A tie is never called faster or slower. In the count of firsts it goes to the library that measured faster, and the page says how many firsts were that close.
-- **The harness floor**, a task named by the `floor` option (default `baseline`) that does nothing, is taken off every time and is no opponent.
+- **The harness floor**, a task that does nothing, named by the `floor` option (off by default), is taken off every time and is no opponent.
 
 ## The banner
 
