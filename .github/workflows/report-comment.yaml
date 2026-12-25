@@ -83,7 +83,7 @@ jobs:
           if [[ -n "${summary}" && "${banner}" =~ ^200\ image/svg\+xml(;.*)?$ ]]; then
             report="<a href=\"${url}/\"><img src=\"${url}/banner.svg\" width=\"800\" alt=\"${summary}\"></a>"
           else
-            report="🧾 Tests, benchmarks and bundle size for ${short}: ${url}/"
+            report="🧾 Tests, benchmarks and bundle size for ${short}: https://vitest.igan.dev/${PACKAGE}/${short}/"
           fi
           marker="<!-- ${PACKAGE}-reports -->"
           body="${marker}
