@@ -58,17 +58,26 @@ jobs:
 
           short="${SHA:0:7}"
           url="https://vitest.igan.dev/${PACKAGE}/${SHA}"
+          # NOTE: The script reads the report at the Worker's own address: the same public files, but
+          # igan.dev's bot protection answers a GitHub runner's `curl` with a 403. The comment's links
+          # and image stay on `url`, which browsers and GitHub's image proxy load.
+          files="https://igan-reports.iganprojectcontact.workers.dev/${PACKAGE}/${SHA}"
           get() { curl --silent --show-error --fail --max-time 20 --retry 2 --proto "=https" "$@"; }
+
+          meta="$(mktemp)"
+          status="$(get --max-filesize 1000000 --output "${meta}" --write-out '%{http_code}' "${files}/meta.json")" ||
+            echo "::warning::GET ${files}/meta.json failed with status ${status}."
 
           # NOTE: Only letters, digits, spaces and a few signs are kept of the sentence, so nothing in it
           # can end the attribute, be HTML or Markdown, or mention anyone. Anything but a string is
           # left out.
-          summary="$(get "${url}/meta.json" | head -c 100000 | jq -rn '
+          summary="$(head -c 100000 "${meta}" | jq -rn '
             first(inputs) | .summary | strings | .[0:1000]
             | gsub("\\s+"; " ") | gsub("\u0027"; "\u2019")
             | gsub("[^\\p{L}\\p{N} \u2019.,:()/+%-]"; "") | gsub("//+"; "/")
             | .[0:200] | gsub("^ +| +$"; "")' 2> /dev/null || true)"
-          banner="$(get --head --output /dev/null --write-out '%{http_code} %{content_type}' "${url}/banner.svg" || true)"
+          banner="$(get --head --output /dev/null --write-out '%{http_code} %{content_type}' "${files}/banner.svg")" ||
+            echo "::warning::HEAD ${files}/banner.svg failed with status ${banner%% *}."
 
           if [[ -n "${summary}" && "${banner}" =~ ^200\ image/svg\+xml(;.*)?$ ]]; then
             report="<a href=\"${url}/\"><img src=\"${url}/banner.svg\" width=\"800\" alt=\"${summary}\"></a>"
