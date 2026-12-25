@@ -6,29 +6,32 @@ import { extname, resolve } from "node:path";
  */
 export interface ThemeOptions {
   /**
-   * The header band, the treemap and the benchmark bars. Default `"#dd0055"`.
+   * The subject and its bundle size, in the top, the chart, the bars and the treemap. A color too
+   * light or too dark to see on the page is shown darker or lighter. Default `"#dd0055"`.
    */
   accent?: string;
   /**
-   * The darker cut across the header band. Default `"#c2004a"`.
+   * A darker accent for small text: the default for `highlight` when `accent` is set too. Default
+   * `"#c2004a"`.
    */
   accentShade?: string;
   /**
-   * Links and the subject library's rows in light mode. Default `"#c2004a"`.
+   * The subject's name in tables and lists in light mode. Default `"#c2004a"`.
    */
   highlight?: string;
   /**
-   * Links and the subject library's rows in dark mode. Default `"#ff3d85"`.
+   * The accent and the subject's name in dark mode. Default `"#ff3d85"`.
    */
   highlightDark?: string;
   /**
-   * Text on the header band. Default `"#000000"`.
+   * Has no effect: the page no longer has text on the accent. Kept so configurations stay valid.
+   * Default `"#000000"`.
    */
   bandText?: string;
 }
 
 /**
- * A link shown under the header.
+ * A link shown at the foot of the page.
  */
 export interface ReportLink {
   label: string;
@@ -50,7 +53,7 @@ export interface VitestReportOptions {
    */
   outDir?: string;
   /**
-   * The page title, shown big in the header.
+   * The page title, shown in the bar.
    *
    * @default The `name` in the root package.json, or "Vitest report".
    */
@@ -59,6 +62,10 @@ export interface VitestReportOptions {
    * The `bench()` name to compare against the others, e.g. `"yugajs"` when benchmarks are written
    * as `bench("yugajs", …)`, `bench("dayjs", …)`. Its rows are highlighted and every scenario says
    * how much faster or slower it is than the fastest other one. `false` compares nothing.
+   *
+   * A task named after the subject with something in brackets, e.g. `"yugajs (fr)"`, is the subject
+   * in another setting. It is shown, but it is never an opponent: a benchmark with no other library
+   * isn't counted.
    *
    * @default The `name` in the root package.json.
    */
@@ -96,7 +103,7 @@ export interface VitestReportOptions {
    */
   logoAlt?: string;
   /**
-   * Extra links shown under the header, after the built-in ones.
+   * Extra links shown at the foot of the page.
    */
   links?: ReportLink[];
   /**
@@ -176,10 +183,9 @@ const BANNER = "igan-banner.png";
 
 const DESCRIPTIONS = {
   tests:
-    "Every square is one test, one row per file. Hover a square to see its name; failures are listed underneath.",
-  benchmarks:
-    "Operations per second, higher is better. Each bar is relative to the fastest in its card.",
-  size: "Every byte of the minified bundle, traced through its source map to the file and declaration that produced it. Area is bytes; hover or tap a tile for its size.",
+    "Every block is one test file, as wide as its tests. Open a folder, then a file, to see each test.",
+  benchmarks: "Operations per second, higher is better.",
+  size: "Every byte of the minified bundle, by the file and declaration that produced it. Area is bytes.",
 };
 
 interface PackageJson {

@@ -47,6 +47,8 @@ type_of() {
     *.css) echo "text/css; charset=utf-8" ;;
     *.png) echo "image/png" ;;
     *.svg) echo "image/svg+xml" ;;
+    *.woff2) echo "font/woff2" ;;
+    *.txt) echo "text/plain; charset=utf-8" ;;
     *) echo "application/octet-stream" ;;
   esac
 }

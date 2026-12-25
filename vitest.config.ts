@@ -11,7 +11,7 @@ const reporters = process.env["REPORT"]
         outDir: "site",
         descriptions: {
           tests:
-            "Every square is one test, grouped by file: unit tests for each module, and end-to-end runs of Vitest on a fixture project with the reporter on.",
+            "Every block is one test file, as wide as its tests: unit tests for each module, and end-to-end runs of Vitest on a fixture project with the reporter on.",
         },
       }),
     ]

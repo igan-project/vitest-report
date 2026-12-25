@@ -280,6 +280,7 @@ describe("mergeDirs", () => {
   const folder = async (data: Record<string, unknown>) => {
     const dir = await mkdtemp(join(tmpdir(), "vitest-report-merge-"));
     dirs.push(dir);
+    await mkdir(join(dir, "assets"));
     await Promise.all(
       Object.entries(data).map(([name, value]) =>
         writeFile(join(dir, name), typeof value === "string" ? value : JSON.stringify(value))
@@ -293,6 +294,9 @@ describe("mergeDirs", () => {
       "index.html": "<title><!--vitest-report:title--></title><!--vitest-report:config-->",
       "report.js": "// page",
       "igan-banner.png": "banner",
+      ...Object.fromEntries(
+        ["grain", "fleck", "jaw-a", "jaw-b"].map((name) => [`assets/${name}.png`, name])
+      ),
     });
     pageDir = pathToFileURL(`${page}/`);
   });

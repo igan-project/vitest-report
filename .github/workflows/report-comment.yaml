@@ -1,0 +1,94 @@
+name: Report Comment 🔗
+# NOTE: CircleCI's `deploy-reports` publishes every commit's reports at
+# https://vitest.igan.dev/<package>/<sha>/ (see `.circleci/config.yml`). Once it succeeds, the pull
+# request of that commit gets one comment with the report's banner, edited on every later commit.
+# CircleCI holds no GitHub token for this, the comment is written here as the Igaide GitHub App
+# (`IGAIDE_CLIENT_ID`, `IGAIDE_PRIVATE_KEY`).
+#
+# `status` runs this file from `main`, nothing from the commit is checked out or run. The report itself
+# comes from the pull request's code, so what is read from it (`banner.svg`'s headers, `summary` in
+# `meta.json`) is not trusted. The same file works in every package, only `PACKAGE` differs.
+on:
+  status:
+
+permissions: {}
+
+jobs:
+  comment:
+    if: >-
+      github.event.context == 'ci/circleci: deploy-reports' && github.event.state == 'success'
+    runs-on: ubuntu-latest
+    # NOTE: The app's token does the commenting, `GITHUB_TOKEN` gets nothing.
+    permissions: {}
+    steps:
+      - name: Igaide token 🔑
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.IGAIDE_CLIENT_ID }}
+          private-key: ${{ secrets.IGAIDE_PRIVATE_KEY }}
+          permission-pull-requests: write
+
+      - name: Comment the report 🔗
+        env:
+          PACKAGE: vitest-report
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.event.sha }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          BRANCHES: ${{ toJSON(github.event.branches.*.name) }}
+        run: |
+          if [[ ! "${SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Not a commit: ${SHA@Q}" >&2
+            exit 1
+          fi
+
+          # NOTE: A forked pull request's commit can be published from `reports/pr-<number>` (yuga's
+          # `fork-reports.yaml`), any other commit through the open pull requests it is the newest of. An
+          # older commit's reports that are ready late don't replace the newest's.
+          numbers="$(jq -r '.[] | capture("^reports/pr-(?<number>[0-9]+)$").number' <<< "${BRANCHES}")"
+          if [ -z "${numbers}" ]; then
+            numbers="$(gh api "repos/${REPOSITORY}/commits/${SHA}/pulls" \
+              --jq ".[] | select(.state == \"open\" and .head.sha == \"${SHA}\") | .number")"
+          fi
+          if [ -z "${numbers}" ]; then
+            echo "${SHA} is not the newest commit of an open pull request."
+            exit 0
+          fi
+
+          short="${SHA:0:7}"
+          url="https://vitest.igan.dev/${PACKAGE}/${SHA}"
+          get() { curl --silent --show-error --fail --max-time 20 --retry 2 --proto "=https" "$@"; }
+
+          # NOTE: Only letters, digits, spaces and a few signs are kept of the sentence, so nothing in it
+          # can end the attribute, be HTML or Markdown, or mention anyone. Anything but a string is
+          # left out.
+          summary="$(get "${url}/meta.json" | head -c 100000 | jq -rn '
+            first(inputs) | .summary | strings | .[0:1000]
+            | gsub("\\s+"; " ") | gsub("\u0027"; "\u2019")
+            | gsub("[^\\p{L}\\p{N} \u2019.,:()/+%-]"; "") | gsub("//+"; "/")
+            | .[0:200] | gsub("^ +| +$"; "")' 2> /dev/null || true)"
+          banner="$(get --head --output /dev/null --write-out '%{http_code} %{content_type}' "${url}/banner.svg" || true)"
+
+          if [[ -n "${summary}" && "${banner}" =~ ^200\ image/svg\+xml(;.*)?$ ]]; then
+            report="<a href=\"${url}/\"><img src=\"${url}/banner.svg\" width=\"800\" alt=\"${summary}\"></a>"
+          else
+            report="🧾 Tests, benchmarks and bundle size for ${short}: ${url}/"
+          fi
+          marker="<!-- ${PACKAGE}-reports -->"
+          body="${marker}
+          ${report}
+
+          <sub><a href=\"${url}/\">Report for ${short}</a>. Reports are kept for 30 days.</sub>"
+
+          for number in ${numbers}; do
+            # NOTE: Only the app's own comments, it can't edit anyone else's.
+            id="$(gh api "repos/${REPOSITORY}/issues/${number}/comments" --paginate \
+              --jq ".[] | select(.user.login == \"${APP_SLUG}[bot]\" and (.body | startswith(\"${marker}\"))) | .id" | head -n 1)"
+            if [ -n "${id}" ]; then
+              gh api -X PATCH "repos/${REPOSITORY}/issues/comments/${id}" -f body="${body}" > /dev/null
+            else
+              gh api "repos/${REPOSITORY}/issues/${number}/comments" -f body="${body}" > /dev/null
+            fi
+            echo "Commented ${url}/ on #${number}."
+          done

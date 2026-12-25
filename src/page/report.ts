@@ -11,8 +11,22 @@ import type {
   Meta,
   ProfilesReport,
   SizesReport,
+  TestEntry,
   TestsReport,
 } from "../schema.js";
+import { clamped, type Duel, isVariant, rank, type Ranking, usable } from "./ranking.js";
+import { digits, sizeOf, tall, wide } from "./showcase.js";
+import {
+  count,
+  escape,
+  type Failure,
+  fileLabel,
+  fullName,
+  hasProjects,
+  plural,
+  summarize,
+  type Summary,
+} from "./summary.js";
 
 /**
  * Everything the page renders.
@@ -24,10 +38,15 @@ export interface ReportData {
   benchmarks: BenchmarksReport | null;
   sizes: SizesReport | null;
   profiles?: ProfilesReport | null;
+  /**
+   * Data files that are there but couldn't be read.
+   */
+  unread?: string[];
+  /**
+   * Whether the reader already scrolled or pressed a key while the data loaded.
+   */
+  moved?: boolean;
 }
-
-export const escape = (value: unknown): string =>
-  String(value).replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
 
 const ops = (value: number): string =>
   value >= 1e9
@@ -39,123 +58,7 @@ const ops = (value: number): string =>
         : value >= 10
           ? value.toFixed(0)
           : value.toFixed(2);
-const plural = (count: number, word: string): string =>
-  `${count.toLocaleString("en")} ${word}${count === 1 ? "" : "s"}`;
 const kb = (bytes: number): string => `${(bytes / 1000).toFixed(2)} kB`;
-/**
- * A scenario's floor: the task that measures the harness's own cost (the `floor` option) and its
- * time per operation, in seconds.
- */
-interface Floor {
-  baseline: BenchmarkTask;
-  time: number;
-}
-
-/**
- * Whether a task has a usable rate and margin of error. A broken task (zero or non-finite `hz` or
- * `rme`) is never compared by net time.
- */
-export const usable = (task: BenchmarkTask): boolean =>
-  task.hz > 0 && Number.isFinite(task.hz) && Number.isFinite(task.rme);
-
-/**
- * A task's time per operation in seconds and its absolute error, its time times its margin of
- * error.
- */
-const errorOf = (task: BenchmarkTask): number => (1 / task.hz) * (task.rme / 100);
-
-/**
- * The net time below which a task is indistinguishable from the floor: the baseline's absolute
- * error plus the task's own (net time magnifies both), or 2% of the baseline's time if larger.
- */
-export const noiseOf = (task: BenchmarkTask, floor: Floor): number =>
-  Math.max(errorOf(floor.baseline) + errorOf(task), floor.time * 0.02);
-
-/**
- * The floor of a scenario's tasks, or null when `name` is unset or the scenario has no usable task
- * of that name (then nothing about the scenario changes). The named task is the floor only when it
- * is the fastest task or within noise of it. Otherwise the scenario has no floor and its tasks are
- * compared by `hz`, but the named task is still not one of them: the `floor` option names a task
- * that measures the harness, so it is never ranked as a contender, usable as the floor or not.
- */
-export const floorOf = (tasks: BenchmarkTask[], name: string | null | undefined): Floor | null => {
-  if (!name) return null;
-  const baseline = tasks.find((task) => task.name === name);
-  if (!baseline || !usable(baseline)) return null;
-  const floor = { baseline, time: 1 / baseline.hz };
-  const fastest = tasks.every(
-    (task) =>
-      task === baseline || !usable(task) || 1 / task.hz - floor.time >= -noiseOf(task, floor)
-  );
-  return fastest ? floor : null;
-};
-
-/**
- * Whether a task's net time is at or below its noise, so it is clamped to it.
- */
-export const clamped = (task: BenchmarkTask, floor: Floor): boolean =>
-  1 / task.hz - floor.time <= noiseOf(task, floor);
-
-/**
- * The net time per operation in seconds of each task, its time minus the baseline's. Clamped to the
- * task's noise so a task at or below the floor has a finite speed, and never reads faster than the
- * noise allows.
- *
- * NOTE: Each task has its own noise, so clamping alone could reorder two tasks: a noisy fast one
- * clamps to a larger net than a quiet slower one. The order of tasks always comes from the raw `1 /
- * hz`, so the clamp goes no higher than the net of the next slower task (the nets are then never
- * out of the raw order, and a task never reads slower than one it beats). A tie in net is then a
- * tie by noise, and the raw order breaks it.
- */
-export const netTimes = (tasks: BenchmarkTask[], floor: Floor): Map<BenchmarkTask, number> => {
-  const nets = new Map<BenchmarkTask, number>();
-  let slower = Number.POSITIVE_INFINITY;
-  for (const task of tasks.toSorted((a, b) => a.hz - b.hz)) {
-    slower = Math.min(Math.max(1 / task.hz - floor.time, noiseOf(task, floor)), slower);
-    nets.set(task, slower);
-  }
-  return nets;
-};
-
-/**
- * Whether every task is within the noise of the baseline.
- */
-export const atFloor = (tasks: BenchmarkTask[], floor: Floor): boolean =>
-  tasks.every((task) => task === floor.baseline || clamped(task, floor));
-
-/**
- * Whether two tasks' net times differ by no more than their own errors added, or 2% of the floor's
- * time if that is more. The baseline's error is not counted: it moves both net times the same way,
- * so it cancels out of their difference.
- */
-export const tiedByNoise = (
-  a: BenchmarkTask,
-  b: BenchmarkTask,
-  floor: Floor,
-  nets: Map<BenchmarkTask, number>
-): boolean => {
-  return (
-    Math.abs(nets.get(a)! - nets.get(b)!) <= Math.max(errorOf(a) + errorOf(b), floor.time * 0.02)
-  );
-};
-
-const times = (factor: number): string =>
-  `${factor >= 10 ? factor.toFixed(0) : factor.toFixed(1)}×`;
-
-/**
- * How a factor between a faster and a slower task reads. A clamped task's net time is only an upper
- * bound (its true net is somewhere between 0 and the noise), so a clamped faster task makes the
- * factor a lower bound.
- *
- * NOTE: A clamped slower task with an unclamped faster one (an "at most" bound) cannot reach here:
- * the clamped net is its noise, the faster task's net is above its own noise, so the gap is under
- * the slower task's noise minus the faster one's, which is within the errors added (or the 2% of
- * the floor), so `tiedByNoise` already catches it. Both clamped is a tie for the same reason.
- */
-export const bounded = (factor: number, fast: BenchmarkTask, floor: Floor | null): string => {
-  return floor && clamped(fast, floor) ? `at least ${times(factor)}` : times(factor);
-};
-
 // NOTE: Only these keys reach CSS, as custom properties set through the CSSOM, never as markup.
 const THEME_VARIABLES: Record<keyof PageConfig["theme"], string> = {
   accent: "--accent",
@@ -166,18 +69,122 @@ const THEME_VARIABLES: Record<keyof PageConfig["theme"], string> = {
 };
 
 /**
- * A file's display name: the project in brackets when the run had several.
+ * How long something ran. Empty when the report doesn't say.
  */
-const fileLabel = (file: FileEntry, projects: boolean): string =>
-  projects && file.project ? `[${file.project}] ${file.path}` : file.path;
+const duration = (ms: number | undefined): string =>
+  ms === undefined
+    ? ""
+    : ms >= 1000
+      ? `${(ms / 1000).toFixed(1)} s`
+      : ms >= 1 || ms === 0
+        ? `${ms.toFixed(0)} ms`
+        : "<1 ms";
 
-const failureItem = (title: string, where: string, text: string): string =>
-  `<li><strong>${escape(title)}</strong>${where ? ` <span class="soft">${escape(where)}</span>` : ""}<pre>${escape(
-    text
-  )}</pre></li>`;
+/**
+ * The most failures shown at the top before the rest are folded.
+ */
+const FAILURES = 12;
 
-const fullName = (test: { suites: string[]; name: string }): string =>
-  [...test.suites, test.name].join(" › ");
+const failureItem = ({ title, where, text }: Failure, open: boolean): string => {
+  const [first = "", ...rest] = text.split("\n");
+  const more = rest.join("\n").trimEnd();
+  return `<li><h2>${escape(title)}</h2><p>${escape(where)}</p>${
+    more
+      ? `<details class="error"${open ? " open" : ""}><summary><i class="chev"></i><code>${escape(first)}</code></summary><pre tabindex="0">${escape(more)}</pre></details>`
+      : `<div class="error"><code>${escape(first)}</code></div>`
+  }</li>`;
+};
+
+const failureList = (failures: Failure[], id: string): string => {
+  if (!failures.length) return "";
+  const items = failures.map((failure) => failureItem(failure, failures.length === 1));
+  const rest = items.slice(FAILURES);
+  return `<div id="${id}"><ul class="failures">${items.slice(0, FAILURES).join("")}</ul>${
+    rest.length
+      ? `<details class="rest"><summary><i class="chev"></i>${count(rest.length)} more</summary><ul class="failures">${rest.join("")}</ul></details>`
+      : ""
+  }</div>`;
+};
+
+/**
+ * The page's top: the score around the caliper, or what there is to fix.
+ */
+const topOf = (
+  summary: Summary,
+  config: PageConfig,
+  run: string,
+  unread: string[],
+  slowest: number | null
+): string => {
+  const { score, size, tests, benchmarks, failures, broken } = summary;
+  const notes = unread.length
+    ? `<p>${escape(unread.join(", "))} couldn't be read, so its results are missing here.</p>`
+    : "";
+  const first = `First in ${count(benchmarks.first)} of ${plural(benchmarks.compared, "benchmark")}`;
+  const skipped = tests.skipped ? `<a href="#skipped">${count(tests.skipped)} skipped</a>` : "";
+  if (failures.length) {
+    const links = [
+      ...(benchmarks.compared
+        ? [
+            `<p><b>${count(benchmarks.first)}/${count(benchmarks.compared)}</b>benchmarks first</p>`,
+            ...(benchmarks.behind
+              ? [
+                  `<a href="#kind=behind"><b>${count(benchmarks.behind)}</b>${escape(config.subject)} is slower</a>`,
+                ]
+              : []),
+            ...(benchmarks.tie
+              ? [`<a href="#kind=tie"><b>${count(benchmarks.tie)}</b>too close to call</a>`]
+              : []),
+          ]
+        : []),
+      ...(size === null ? [] : [`<a href="#size"><b>${sizeOf(size).text}</b>brotlied</a>`]),
+      ...(tests.skipped
+        ? [`<a href="#skipped"><b>${count(tests.skipped)}</b>tests skipped</a>`]
+        : []),
+      ...(slowest === null
+        ? []
+        : [`<a href="#slowest"><b>${duration(slowest)}</b>the slowest test</a>`]),
+    ];
+    return `<section class="plate"><div class="wrap"><div class="count">${digits(failures.length)}<div><h1><span class="vh">${count(failures.length)} </span>to fix</h1><p id="verdict">${escape(broken.join(", "))}.${
+      tests.total ? ` ${plural(tests.passed, "test")} passed.` : ""
+    }</p>${notes}<p class="note" id="run">${run}</p></div></div><div>${failureList(
+      failures.filter(({ from }) => from === "tests"),
+      "test-failures"
+    )}${failureList(
+      failures.filter(({ from }) => from === "benchmarks"),
+      "failed-benchmarks"
+    )}</div></div></section>${links.length ? `<section class="strip" aria-label="The rest of the run"><div class="wrap">${links.join("")}</div></section>` : ""}`;
+  }
+  const said = [
+    ...(benchmarks.compared ? [first] : []),
+    ...(tests.total ? [`${plural(tests.passed, "test")} passed`] : []),
+    ...(size === null ? [] : [`${sizeOf(size).text} brotlied`]),
+    ...(!benchmarks.compared && benchmarks.total && !tests.total
+      ? [plural(benchmarks.total, "benchmark")]
+      : []),
+  ].join(". ");
+  const verdict = said ? `${said}.` : "No results were published for this run.";
+  if (!score)
+    return `<section class="poster paper"><div class="wrap"><h1 class="plain" id="verdict">${escape(verdict)}</h1>${notes}<div class="facts"><p id="run">${run}</p></div></div></section>`;
+  const facts = [
+    ...(score.counts === "benchmarks" && tests.total
+      ? [`${plural(tests.passed, "test")} passed`]
+      : []),
+    ...(skipped ? [skipped] : []),
+    ...(benchmarks.close
+      ? [
+          `${count(benchmarks.close)} ${benchmarks.close === 1 ? "first" : "firsts"} too close to call`,
+        ]
+      : []),
+  ];
+  return `<section class="poster paper"><div class="wrap"><h1 class="vh" id="verdict">${escape(verdict)}</h1><div class="art" aria-hidden="true">${wide(score.first, score.of, size)}${tall(score.first, score.of, size)}</div>${notes}<div class="facts"><p aria-hidden="true"><b>Score</b> ${
+    score.counts === "benchmarks"
+      ? `benchmarks ${escape(config.subject)} is first in, of all compared`
+      : "tests passed, of all"
+  }${size === null ? "" : `<span><b>Caliper</b> bundle size, brotlied</span>`}</p>${
+    facts.length ? `<p>${facts.join(", ")}</p>` : ""
+  }<p id="run">${run}</p></div></div></section>`;
+};
 
 type Box = { x: number; y: number; w: number; h: number };
 // Squarified treemap: rows of tiles kept as close to square as possible.
@@ -232,6 +239,44 @@ const squarify = <T extends { value: number }>(
 };
 
 /**
+ * Fills a list when it's first opened: a run can have many thousands of tests.
+ */
+const lazy = (details: Element, draw: () => string) =>
+  details.addEventListener("toggle", () => {
+    const body = details.lastElementChild!;
+    if (!body.hasChildNodes()) body.innerHTML = draw();
+  });
+
+/**
+ * The tests of a list in one state.
+ */
+const inState = (list: TestEntry[], state: string) =>
+  list.filter((test) => test.state === state).length;
+
+/**
+ * A closed list below the folders.
+ */
+const fold = (id: string, name: string, note: string) =>
+  `<details class="fold" id="${id}"><summary><i class="chev"></i><span class="folder-name">${name}</span><span class="folder-count">${note}</span></summary><ul class="list"></ul></details>`;
+
+/**
+ * A line of a list, its text at the start and its value at the end.
+ */
+const line = (name: string, end: string) =>
+  `<li><span>${escape(name)}</span><span>${end}</span></li>`;
+
+/**
+ * The sentence above the bars.
+ */
+const sentence = (kind: string, text: string) => `<p class="ratio ${kind}">${escape(text)}</p>`;
+
+/**
+ * Where a factor is on the chart, in percent of its width.
+ */
+const placeOf = (factor: number): string =>
+  (((Math.max(-2, Math.min(4, Math.log10(factor))) + 2) / 6) * 100).toFixed(2);
+
+/**
  * Renders the report into a document that has the page template's elements.
  */
 export const render = (
@@ -243,17 +288,36 @@ export const render = (
   const win = doc.defaultView;
   const $ = (id: string) => doc.getElementById(id) as HTMLElement;
   const subject = config.subject;
-  const verdict: string[] = [];
+  const summary = summarize(data);
 
   for (const [key, variable] of Object.entries(THEME_VARIABLES))
     doc.documentElement.style.setProperty(variable, config.theme[key as keyof PageConfig["theme"]]);
   doc.title = `${config.title} reports`;
   $("title").textContent = config.title;
+  $("title").title = config.title;
   $("tests-lede").textContent = config.descriptions.tests;
-  $("bench-lede").textContent = config.descriptions.benchmarks;
   $("size-lede").textContent = config.descriptions.size;
 
-  // Run details and links
+  // NOTE: The choice is the igan sites' own, kept under their key. Without one the page follows the
+  // system.
+  const root = doc.documentElement;
+  const isDark = () =>
+    root.dataset["theme"]
+      ? root.dataset["theme"] === "dark"
+      : (win?.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false);
+  const press = () => $("theme").setAttribute("aria-pressed", String(isDark()));
+  press();
+  $("theme").addEventListener("click", () => {
+    root.dataset["theme"] = isDark() ? "light" : "dark";
+    press();
+    try {
+      win?.localStorage.setItem("starlight-theme", root.dataset["theme"]);
+    } catch {
+      // NOTE: Storage can be blocked, the choice then lasts until the page is closed.
+    }
+  });
+
+  // The top, with the run's details
   const runParts: string[] = [];
   if (meta?.sha) {
     const short = escape(meta.sha.slice(0, 7));
@@ -265,87 +329,70 @@ export const render = (
       }${meta.branch ? ` on ${escape(meta.branch)}` : ""}`
     );
   }
-  if (meta?.date) {
-    const date = new Date(meta.date).toLocaleString("en", {
-      dateStyle: "medium",
-      timeStyle: "short",
-      timeZone: "UTC",
-    });
+  if (meta?.date)
     runParts.push(
-      `run ${escape(date)} UTC with Node ${escape(meta.node)} and Vitest ${escape(meta.vitest)}`
+      `${escape(
+        new Date(meta.date).toLocaleString("en", {
+          dateStyle: "medium",
+          timeStyle: "short",
+          timeZone: "UTC",
+        })
+      )} UTC`
     );
-  }
-  $("run").innerHTML = runParts.length ? `${runParts.join(", ").replace(/^run/, "Run")}.` : "";
-
-  const links = [
-    ...(config.vitestHtml
-      ? [{ label: "Open the full Vitest report", href: config.vitestHtml }]
-      : []),
-    ...(tests ? [{ label: "tests.json", href: "./tests.json" }] : []),
-    ...(benchmarks ? [{ label: "benchmarks.json", href: "./benchmarks.json" }] : []),
-    ...(sizes ? [{ label: "sizes.json", href: "./sizes.json" }] : []),
-    ...config.links,
-    ...(config.repository ? [{ label: "Source", href: config.repository }] : []),
-  ];
-  $("links").innerHTML = links
-    .map(({ label, href }) => `<a href="${escape(href)}">${escape(label)}</a>`)
-    .join("");
+  $("top").innerHTML = topOf(
+    summary,
+    config,
+    runParts.join(", "),
+    data.unread ?? [],
+    (tests?.files ?? [])
+      .flatMap((file) => file.tests)
+      .reduce<number | null>(
+        (most, { duration: time }) =>
+          time === undefined || (most !== null && most >= time) ? most : time,
+        null
+      )
+  );
 
   // Tests
   if (!tests) {
     $("tests-body").innerHTML =
       `<p class="empty">No test results yet. Run <code>vitest run</code> with the reporter to add them.</p>`;
   } else {
-    const all = tests.files.flatMap((file) => file.tests);
-    const failed = all.filter((test) => test.state === "failed");
-    const broken = tests.files.filter((file) => file.errors.length && !file.tests.length);
-    const passed = all.filter((test) => test.state === "passed").length;
-    const projects = new Set(tests.files.map((file) => file.project)).size > 1;
-    // NOTE: Errors in files that have tests (e.g. a throwing `afterAll`) and unhandled errors fail
-    // the run even when every test passes, so the headline never calls such a run passing.
-    const outside =
-      tests.files.reduce((sum, file) => sum + (file.tests.length ? file.errors.length : 0), 0) +
-      tests.unhandledErrors.length;
-    const errors = outside
-      ? `, <a class="fail" href="#test-failures">${plural(outside, "error")} outside tests</a>`
-      : "";
-
-    verdict.push(
-      failed.length
-        ? `<span class="fail">${plural(failed.length, "test")} failing</span> out of ${all.length.toLocaleString("en")}${errors}.`
-        : outside
-          ? `<span>${plural(passed, "test")} passing</span>${errors}.`
-          : `<span class="pass">${plural(passed, "test")} passing.</span>`
-    );
-    if (broken.length)
-      verdict.push(
-        `<a class="fail" href="#test-failures">${plural(broken.length, "test file")} failed to load.</a>`
-      );
+    const projects = hasProjects(tests.files);
+    const indexOf = new Map(tests.files.map((file, index) => [file, index]));
+    const marksOf = (list: TestEntry[], unloaded: string) => {
+      const failed = inState(list, "failed");
+      const marks = [failed ? `${count(failed)} failed` : "", unloaded].filter(Boolean).join(", ");
+      return marks ? `, <span class="fail">${marks}</span>` : "";
+    };
 
     const strip = (file: FileEntry): string => {
-      const path = fileLabel(file, projects);
       const base = file.path.slice(file.path.lastIndexOf("/") + 1);
       const name = projects && file.project ? `[${file.project}] ${base}` : base;
-      const cells = file.tests
-        .map(
-          (test) =>
-            `<i class="${escape(test.state)}" title="${escape(`${fullName(test)} (${test.state})`)}"></i>`
-        )
-        .join("");
-      return `<div class="strip">
-              <div class="name" title="${escape(path)}">${escape(name)}</div>
-              <div class="cells" role="img" aria-label="${escape(`${path}: ${plural(file.tests.length, "test")}`)}">${cells}</div>
-              <div class="total">${file.tests.length}</div>
-            </div>`;
+      const skipped = inState(file.tests, "skipped") + inState(file.tests, "pending");
+      const time = duration(file.duration);
+      const error = file.errors.length
+        ? file.tests.length
+          ? "error outside tests"
+          : "didn't load"
+        : "";
+      return `<details class="file" data-file="${indexOf.get(file)}"><summary><i class="chev"></i><span class="name" title="${escape(fileLabel(file, projects))}">${escape(name)}</span><span class="total">${plural(file.tests.length, "test")}${marksOf(file.tests, error)}${skipped ? `, ${count(skipped)} skipped` : ""}${time ? `, ${time}` : ""}</span></summary><ul class="list"></ul></details>`;
+    };
+    const block = (file: FileEntry): string => {
+      const failed = file.errors.length || file.tests.some((test) => test.state === "failed");
+      const skipped = file.tests.some((test) => test.state !== "passed");
+      const size = file.tests.length;
+      return `<i${failed ? ' class="failed"' : skipped ? ' class="skipped"' : ""} style="flex:${size || 1} 1 ${Math.max(5, Math.round(size / 2.2))}px" title="${escape(`${fileLabel(file, projects)}: ${plural(size, "test")}`)}"></i>`;
     };
 
     // NOTE: Files are grouped by the folders of their paths, relative to the project root. A folder
     // whose only child is another folder joins it ("tests/unit"). A folder starts collapsed unless a
-    // test or a file inside it failed, so a failure is never hidden.
+    // test or a file inside it failed, so a failure is never hidden. A lone folder around all the
+    // others starts open too, as it says nothing by itself.
     type Folder = { folders: Map<string, Folder>; files: FileEntry[] };
-    const root: Folder = { folders: new Map(), files: [] };
+    const tree: Folder = { folders: new Map(), files: [] };
     for (const file of tests.files) {
-      let folder = root;
+      let folder = tree;
       for (const part of file.path.split("/").slice(0, -1).filter(Boolean)) {
         if (!folder.folders.has(part)) folder.folders.set(part, { folders: new Map(), files: [] });
         folder = folder.folders.get(part)!;
@@ -367,54 +414,71 @@ export const render = (
           }
           const files = within(child);
           const inside = files.flatMap((file) => file.tests);
-          const failing = inside.filter((test) => test.state === "failed").length;
           const unloaded = files.filter((file) => file.errors.length).length;
-          const marks = [
-            failing ? `${failing} failing` : "",
-            unloaded ? `${plural(unloaded, "file")} failed` : "",
-          ].filter(Boolean);
-          return `<details class="folder" data-folder${marks.length ? " open" : ""}>
-              <summary><span class="folder-name">${escape(name)}/</span><span class="folder-count">${plural(inside.length, "test")}${marks.length ? `, <span class="fail">${marks.join(" · ")}</span>` : ""}</span></summary>
-              <div class="folder-body">${group(child)}</div>
-            </details>`;
+          const marks = marksOf(inside, unloaded ? `${plural(unloaded, "file")} with errors` : "");
+          const lone = folder === tree && !tree.files.length && tree.folders.size === 1;
+          const around = lone && !child.files.length;
+          const times = files.map((file) => file.duration);
+          const time = times.some((each) => each !== undefined)
+            ? duration(times.reduce<number>((sum, each) => sum + (each ?? 0), 0))
+            : "";
+          return `<details class="fold" data-folder${marks || around ? " open" : ""}><summary><i class="chev"></i><span class="folder-name">${escape(name)}/</span><span class="folder-count">${plural(inside.length, "test")}${marks}${time ? `, ${time}` : ""}</span>${around ? "" : `<span class="blocks" aria-hidden="true">${files.map(block).join("")}</span>`}</summary><div class="folder-body">${group(child)}</div></details>`;
         })
         .join("") + folder.files.map(strip).join("");
-    const strips = group(root);
 
-    const failures = [
-      ...tests.files.flatMap((file) => [
-        ...file.tests
-          .filter((test) => test.state === "failed")
-          .map((test) =>
-            failureItem(
-              fullName(test),
-              `in ${fileLabel(file, projects)}`,
-              test.errors.join("\n\n") || "Failed without an error message."
+    const every = tests.files.flatMap((file) => file.tests.map((test) => ({ file, test })));
+    const skipped = every.filter(
+      ({ test }) => test.state === "skipped" || test.state === "pending"
+    );
+    const timed = every.filter(({ test }) => test.duration !== undefined);
+    const slowest = timed.toSorted((a, b) => b.test.duration! - a.test.duration!).slice(0, 10);
+    $("tests-body").innerHTML = tests.files.length
+      ? `<div class="suite">${group(tree)}${
+          slowest.length
+            ? fold("slowest", "Slowest tests", `${duration(slowest[0]!.test.duration)} and down`)
+            : ""
+        }${skipped.length ? fold("skipped", "Skipped tests", plural(skipped.length, "test")) : ""}</div>`
+      : `<p class="empty">The test report has no files.</p>`;
+
+    for (const details of doc.querySelectorAll<HTMLElement>(".file[data-file]"))
+      lazy(details, () => {
+        const file = tests.files[Number(details.dataset["file"])]!;
+        return (
+          file.tests
+            .map((test) =>
+              line(
+                fullName(test),
+                test.state === "passed"
+                  ? duration(test.duration)
+                  : `<span${test.state === "failed" ? ' class="fail"' : ""}>${escape(test.state)}</span>`
+              )
             )
-          ),
-        ...file.errors.map((error) =>
-          failureItem(
-            fileLabel(file, projects),
-            file.tests.length ? "outside any test" : "didn't load",
-            error
-          )
-        ),
-      ]),
-      ...tests.unhandledErrors.map((error) => failureItem("Unhandled error", "", error)),
-    ];
-
-    $("tests-body").innerHTML = `${
-      tests.files.length
-        ? `<div class="suite">${strips}</div>`
-        : `<p class="empty">The test report has no files.</p>`
-    }${failures.length ? `<ul class="failures" id="test-failures">${failures.join("")}</ul>` : ""}`;
+            .join("") || line("No tests, the file didn't load.", "")
+        );
+      });
+    const fill = (id: string, list: typeof every, end: (test: TestEntry) => string) => {
+      if ($(id))
+        lazy($(id), () => list.map(({ test }) => line(fullName(test), end(test))).join(""));
+    };
+    fill("slowest", slowest, (test) => duration(test.duration));
+    fill("skipped", skipped, () => "");
   }
+
+  // NOTE: A link to a closed list opens it.
+  const openTarget = () => {
+    const id = win?.location.hash.slice(1);
+    // NOTE: A `#kind=` link is about the benchmarks, whatever kind it names.
+    const target = id ? doc.getElementById(id.startsWith("kind=") ? "bill" : id) : null;
+    if (target?.tagName !== "DETAILS") return target;
+    (target as HTMLDetailsElement).open = true;
+    target.scrollIntoView?.({ block: "center" });
+    return null;
+  };
+  win?.addEventListener("hashchange", openTarget);
 
   // Benchmarks
   // NOTE: Without benchmark results the section isn't shown at all, a project may have none.
-  if (!benchmarks) {
-    $("benchmarks").hidden = true;
-  } else {
+  if (benchmarks) {
     type Scenario = {
       title: string;
       area: string;
@@ -423,10 +487,11 @@ export const render = (
        * The file, project and name profiles are matched by.
        */
       key: string;
+      ranking: Ranking;
     };
     const areas = new Map<string, Scenario[]>();
     const scenarios: Scenario[] = [];
-    const projects = new Set(benchmarks.files.map((file) => file.project)).size > 1;
+    const projects = hasProjects(benchmarks.files);
     for (const file of benchmarks.files) {
       for (const test of file.tests) {
         for (const benchmark of test.benchmarks) {
@@ -440,124 +505,66 @@ export const render = (
             area,
             tasks: benchmark.tasks.toSorted((a, b) => b.hz - a.hz),
             key: `${file.project}\0${file.path}\0${benchmark.name}`,
+            ranking: rank(benchmark.tasks, subject, config.floor),
           };
           scenarios.push(scenario);
           areas.get(area)!.push(scenario);
         }
       }
     }
+    const { compared } = summary.benchmarks;
+    // NOTE: The fastest other library, or the one the reader picked as the opponent.
+    let opponent = "";
+    const duelOf = ({ ranking }: Scenario): Duel | null =>
+      opponent ? (ranking.duels.find(({ name }) => name === opponent) ?? null) : ranking.best;
 
-    // NOTE: A benchmark that throws records no results, list it instead of silently dropping it.
-    // Errors outside benchmarks (a file that fails to load, a throwing hook, an unhandled error)
-    // are listed with them but counted apart.
-    let failedBenchmarks = 0;
-    let outside = benchmarks.unhandledErrors.length;
-    const broken = benchmarks.files.flatMap((file) => {
-      const where = fileLabel(file, projects);
-      const failed = file.tests.filter((test) => test.state === "failed");
-      failedBenchmarks += failed.length;
-      outside += file.errors.length;
-      return [
-        ...failed.map((test) =>
-          failureItem(
-            fullName(test),
-            `in ${where}`,
-            test.errors.join("\n\n") || "Failed without an error message."
-          )
-        ),
-        // NOTE: A file that fails to load (e.g. a syntax error) has no tests, only errors.
-        ...file.errors.map((error) =>
-          failureItem(where, file.tests.length ? "outside any benchmark" : "didn't load", error)
-        ),
-      ];
-    });
-    broken.push(
-      ...benchmarks.unhandledErrors.map((error) => failureItem("Unhandled error", "", error))
-    );
-    const brokenSummary = [
-      ...(failedBenchmarks ? [`${plural(failedBenchmarks, "benchmark")} failed`] : []),
-      ...(outside ? [`${plural(outside, "error")} outside benchmarks`] : []),
-    ].join(", ");
+    const result = (scenario: Scenario): string => {
+      const { ranking } = scenario;
+      const duel = duelOf(scenario);
+      if (duel) return `<i class="dot ${duel.outcome}"></i>${escape(duel.text)}`;
+      const [one, two] = ranking.contenders;
+      const text = opponent
+        ? "didn't run"
+        : ranking.allAtFloor
+          ? "too fast to measure"
+          : ranking.own || !one || !two
+            ? "nothing to compare"
+            : ranking.tied(one, two)
+              ? "too close to call"
+              : `${escape(one.name)}, by ${ranking.lead(one, two)}`;
+      return `<i class="dot none"></i>${text}`;
+    };
 
-    let compared = 0;
-    let leads = 0;
-
-    const card = (scenario: Scenario): string => {
-      const { title, area, tasks } = scenario;
-      // NOTE: A task named by the `floor` option is never a contender, whether or not it is usable
-      // as the floor: it is not the best, the rival or counted in the verdicts, and it is shown
-      // labeled. With a usable floor the contenders are compared by net time per call and tasks
-      // without a usable rate are left out. Otherwise `speed` is `hz`.
-      const named = config.floor ? tasks.find((task) => task.name === config.floor) : undefined;
-      const floor = floorOf(tasks, config.floor);
-      const contenders = named
-        ? tasks.filter((task) => task !== named && (!floor || usable(task)))
-        : tasks;
-      const fastest = Math.max(0, ...contenders.map((task) => task.hz));
-      const nets = floor ? netTimes(contenders, floor) : null;
-      // NOTE: `speed` is for factors and bar widths. Who is faster always comes from `hz`, which
-      // the clamped net times follow but never decide.
-      const speed = (task: BenchmarkTask): number => (nets ? 1 / nets.get(task)! : task.hz);
-      const own = subject === null ? undefined : contenders.find((task) => task.name === subject);
-      const rival = contenders
-        .filter((task) => task !== own)
-        .reduce<BenchmarkTask | undefined>(
-          (best, task) => (!best || task.hz > best.hz ? task : best),
-          undefined
-        );
+    const ratioOf = ({ ranking }: Scenario): string => {
+      const { best, contenders, floor, allAtFloor, own } = ranking;
       const net = floor ? ", net of the harness floor" : "";
+      if (allAtFloor) return sentence("even", "At the harness floor");
+      if (best)
+        return best.outcome === "tie"
+          ? sentence("even", `Too close to call with ${best.name}${net}`)
+          : sentence(best.outcome, `${best.text} than ${best.name}${net}`);
+      const [one, two] = contenders;
+      if (!one || !two) return sentence("even", "Single benchmark");
+      return ranking.tied(one, two)
+        ? sentence("even", `${one.name} and ${two.name} are too close to call${net}`)
+        : sentence(
+            "even",
+            `${one.name} leads, ${ranking.lead(one, two)} ahead of ${two.name}${net}${own && isVariant((one === own ? two : one).name, subject) ? ". The same library, so it isn't counted" : ""}`
+          );
+    };
 
-      let ratio = "";
-      if (floor && contenders.length && atFloor(contenders, floor)) {
-        ratio = `<p class="ratio even">At the harness floor</p>`;
-      } else if (own && rival) {
-        compared += 1;
-        const factor = speed(own) / speed(rival);
-        // NOTE: A gap that rounds to 1.0× or sits within the noise is neutral, not a loss. The tie
-        // is decided first, and a tie counts as a lead when the subject is not behind (the
-        // pre-floor rule), so the verdict agrees with the cards.
-        const tie =
-          times(Math.max(factor, 1 / factor)) === times(1) ||
-          (floor !== null && tiedByNoise(own, rival, floor, nets!));
-        const ahead = own.hz >= rival.hz;
-        if (ahead) leads += 1;
-        ratio = tie
-          ? `<p class="ratio even">About as fast as ${escape(rival.name)}${net}</p>`
-          : ahead
-            ? `<p class="ratio ahead">${bounded(factor, own, floor)} faster than ${escape(rival.name)}${net}</p>`
-            : `<p class="ratio behind">${bounded(1 / factor, rival, floor)} slower than ${escape(rival.name)}${net}</p>`;
-      } else if (contenders.length > 1) {
-        const [first, second] = contenders.toSorted((a, b) => b.hz - a.hz) as [
-          BenchmarkTask,
-          BenchmarkTask,
-        ];
-        const tie = floor !== null && tiedByNoise(first, second, floor, nets!);
-        ratio = tie
-          ? `<p class="ratio even">${escape(first.name)} is about as fast as ${escape(second.name)}${net}</p>`
-          : `<p class="ratio even">${escape(first.name)} leads, ${bounded(speed(first) / speed(second), first, floor)} ahead of ${escape(second.name)}${net}</p>`;
-      } else ratio = `<p class="ratio even">Single benchmark</p>`;
-
+    const card = (scenario: Scenario, columns: number): string => {
+      const { title, area, tasks, ranking } = scenario;
+      const { named, floor, contenders, own, speed } = ranking;
       const top = Math.max(0, ...contenders.map(speed));
-      const best = floor
-        ? contenders.reduce<BenchmarkTask | undefined>(
-            (fast, task) => (!fast || task.hz > fast.hz ? task : fast),
-            undefined
-          )
-        : undefined;
       const rows = tasks
         .map((task) => {
           const isFloor = named === task;
           const counted = contenders.includes(task);
-          const share = floor
-            ? counted && top
-              ? speed(task) / top
-              : 0
-            : counted && fastest
-              ? task.hz / fastest
-              : 0;
+          const share = counted && top ? speed(task) / top : 0;
           const classes = [
             task === own ? "subject" : "",
-            floor ? (task === best ? "best" : "") : counted && task.hz === fastest ? "best" : "",
+            counted && task.hz === contenders[0]?.hz ? "best" : "",
             isFloor ? "floor" : "",
           ]
             .filter(Boolean)
@@ -565,56 +572,217 @@ export const render = (
           const label = isFloor ? `${task.name} (harness floor)` : task.name;
           const tip =
             floor && counted
-              ? `${task.name}: ${clamped(task, floor) ? "≤ " : ""}${(nets!.get(task)! * 1e9).toFixed(1)} ns net per operation`
+              ? `${task.name}: ${clamped(task, floor) ? "≤ " : ""}${(1e9 / speed(task)).toFixed(1)} ns net per operation`
               : label;
+          const rate = usable(task)
+            ? `${ops(task.hz)} <small>±${task.rme.toFixed(1)}%</small>`
+            : "no result";
           return `<li${classes ? ` class="${classes}"` : ""} data-task="${escape(task.name)}"><span class="lib" title="${escape(tip)}">${escape(
             label
-          )}</span><span class="bar"><i style="width: ${(share * 100).toFixed(1)}%"></i></span><span class="ops">${ops(
-            task.hz
-          )}<small>±${task.rme.toFixed(1)}%</small></span></li>`;
+          )}</span><span class="bar-line"><i style="width: ${(share * 100).toFixed(1)}%"></i></span><span class="ops">${rate}</span></li>`;
         })
         .join("");
-
+      const places = Array.from({ length: columns }, (_, index) => {
+        const task = contenders[index];
+        if (!task) return "<td></td>";
+        const near = [contenders[index - 1], contenders[index + 1]];
+        const tie = near.some((other) => other && ranking.tied(task, other));
+        return `<td>${tie ? `<i title="Too close to call">=</i>` : ""}<span${task === own ? ' class="mine"' : ""}>${escape(task.name)}</span> <small>${ops(task.hz)}</small></td>`;
+      }).join("");
       const search = [title, ...tasks.map((task) => task.name)].join(" ").toLowerCase();
-      return `<article class="card" data-scenario="${scenarios.indexOf(scenario)}" data-search="${escape(search)}" data-area-name="${escape(area.toLowerCase())}">
-          <h4>${escape(title)}</h4>${ratio}<ol class="bars" aria-label="Operations per second">${rows}</ol>
-        </article>`;
+      return `<tbody class="card" data-scenario="${scenarios.indexOf(scenario)}" data-search="${escape(search)}" data-area-name="${escape(area.toLowerCase())}"><tr class="row"><th scope="row"><h4><button type="button" aria-expanded="false">${escape(title)}</button></h4></th>${places}<td class="result">${result(scenario)}</td></tr><tr class="more"><td colspan="${columns + 2}"><div class="detail"><div>${ratioOf(scenario)}<ul class="bars" aria-label="Operations per second">${rows}</ul></div></div></td></tr></tbody>`;
     };
 
-    const html = [...areas]
+    // The chart: one mark per benchmark, on a logarithmic scale from 100 times slower to 10,000
+    // times faster.
+    const sorted = [...areas].toSorted(
+      ([, a], [, b]) =>
+        b.filter(({ ranking }) => ranking.best).length -
+        a.filter(({ ranking }) => ranking.best).length
+    );
+    $("bench-body").innerHTML = sorted
       .map(([area, items]) => {
-        const before = [compared, leads];
-        const cards = items.map(card).join("");
-        const summary =
-          subject !== null && compared > before[0]!
-            ? `${escape(subject)} is fastest in ${leads - before[1]!} of ${compared - before[0]!}`
-            : plural(items.length, "scenario");
-        return `<details class="area" data-area>
-            <summary><h3>${escape(area)}</h3><span class="area-summary">${summary}</span></summary>
-            <div class="cards">${cards}</div>
-          </details>`;
+        const races = items.filter(({ ranking }) => ranking.best);
+        const wins = races.filter(({ ranking }) => ranking.first).length;
+        const said = races.length
+          ? `${escape(subject)} is first in ${wins} of ${races.length}`
+          : plural(items.length, "scenario");
+        const columns = Math.min(
+          3,
+          Math.max(1, ...items.map(({ ranking }) => ranking.contenders.length))
+        );
+        const heads = columns === 1 ? ["Speed"] : ["First", "Second", "Third"].slice(0, columns);
+        const track = compared
+          ? `<span class="track" aria-hidden="true">${races
+              .map(
+                ({ ranking }, index) =>
+                  `<i class="${ranking.best!.outcome}" data-mark="${scenarios.indexOf(races[index]!)}" style="left:${placeOf(ranking.best!.factor)}%"></i>`
+              )
+              .join("")}</span>`
+          : "";
+        return `<details class="area" data-area><summary><h3><i class="chev"></i>${escape(area)}</h3>${track}<span class="area-summary" title="${said}">${
+          !compared ? said : races.length ? `${wins}/${races.length}` : "–"
+        }</span></summary><div class="cards"><table class="results"><thead><tr><th scope="col">Benchmark</th>${heads.map((head) => `<th scope="col">${head}</th>`).join("")}<th scope="col" class="against-whom">${compared ? `${escape(subject)} is` : "Result"}</th></tr></thead>${items.map((item) => card(item, columns)).join("")}</table></div></details>`;
       })
       .join("");
+    $("benchmarks").hidden = !areas.size;
+    $("to-benchmarks").hidden = !areas.size;
+    $("benchmarks").classList.toggle("plain-bench", !compared);
 
-    $("bench-failed").innerHTML = broken.length
-      ? `<section class="area" id="failed-benchmarks">
-          <header><h3 class="fail">${brokenSummary}</h3>
-          <p>These have no results below until the error is fixed.</p></header>
-          <ul class="failures">${broken.join("")}</ul>
-        </section>`
-      : "";
-    $("bench-body").innerHTML = html;
-    // NOTE: Benchmarks that only failed still show, so their errors are listed.
-    $("benchmarks").hidden = !html && !broken.length;
-
+    const lone = summary.benchmarks.total - compared;
+    const lede = [config.descriptions.benchmarks];
     if (compared)
-      verdict.push(
-        `<span class="subject">Fastest in ${leads} of ${plural(compared, "benchmark")}.</span>`
+      lede.push(
+        "Pick an opponent. A name is as big as the number of benchmarks it's first in.",
+        ...(lone
+          ? [
+              `${count(lone)} more ${lone === 1 ? "has" : "have"} nothing to compare, so ${lone === 1 ? "it doesn't" : "they don't"} count.`,
+            ]
+          : [])
       );
-    else if (areas.size)
-      verdict.push(`<span>${plural([...areas.values()].flat().length, "benchmark")}.</span>`);
-    if (broken.length)
-      verdict.push(`<a class="fail" href="#failed-benchmarks">${brokenSummary}.</a>`);
+    const writeLede = () => ($("bench-lede").textContent = lede.filter(Boolean).join(" "));
+    writeLede();
+
+    // NOTE: Works on what was drawn: places the marks, the results and the counts for the opponent
+    // and the filters.
+    const cardOf = (index: number) =>
+      doc.querySelector<HTMLElement>(`.card[data-scenario="${index}"]`)!;
+    const expand = (element: HTMLElement, open: boolean) => {
+      const button = element.querySelector("h4 button")!;
+      if ((button.getAttribute("aria-expanded") === "true") === open) return;
+      button.setAttribute("aria-expanded", String(open));
+      element.classList.toggle("open", open);
+      if (open) drawDetail(Number(element.dataset["scenario"]), element);
+    };
+    let peek: ((index: number) => string) | null = null;
+    const drawDetail = (index: number, element: HTMLElement) => {
+      const detail = element.querySelector<HTMLElement>(".detail")!;
+      const { best } = scenarios[index]!.ranking;
+      if (!detail.querySelector(".gauge") && best && best.outcome !== "tie")
+        detail.firstElementChild!.insertAdjacentHTML("afterbegin", gaugeOf(best));
+      if (!detail.querySelector(".peek"))
+        detail.insertAdjacentHTML("beforeend", peek?.(index) ?? "");
+    };
+    $("bench-body").addEventListener("click", (event) => {
+      const target = event.target as HTMLElement;
+      const mark = target.closest<HTMLElement>("[data-mark]");
+      const row = target.closest<HTMLElement>(".row");
+      if (mark) {
+        // NOTE: A mark opens its own result, not the section it sits in the title of.
+        event.preventDefault();
+        const element = cardOf(Number(mark.dataset["mark"]));
+        reveal(element);
+        expand(element, true);
+        element.scrollIntoView?.({ block: "center" });
+        element.querySelector<HTMLElement>("h4 button")?.focus({ preventScroll: true });
+        $("tip").hidden = true;
+      } else if (row) {
+        const element = row.closest<HTMLElement>(".card")!;
+        expand(element, !element.classList.contains("open"));
+      }
+    });
+
+    if (compared) {
+      const standings = new Map<string, number>();
+      for (const { ranking } of scenarios) {
+        if (!ranking.best) continue;
+        for (const { name } of ranking.duels) standings.set(name, standings.get(name) ?? 0);
+        if (!ranking.first) standings.set(ranking.best.name, standings.get(ranking.best.name)! + 1);
+      }
+      const others = [...standings].toSorted((a, b) => b[1] - a[1]);
+      const most = Math.max(1, ...others.map(([, wins]) => wins));
+      $("bill").hidden = false;
+      $("us").textContent = subject;
+      // NOTE: A long name gets smaller letters, so it stays on one line on most screens.
+      $("us").style.setProperty("--fit", `${Math.min(6.6, 46 / subject!.length).toFixed(2)}vw`);
+      $("them").innerHTML =
+        others.length > 1
+          ? `<label style="--z:0.55"><input type="radio" name="opponent" value="" checked /><span>the best other</span></label>${others
+              .map(
+                ([name, wins]) =>
+                  `<label class="${wins ? "" : "never"}" style="--z:${(wins / most).toFixed(2)}"><input type="radio" name="opponent" value="${escape(name)}" /><span>${escape(name)}${wins ? ` <small>${wins}</small>` : ""}</span></label>`
+              )
+              .join("")}`
+          : `<label style="--z:1"><input type="radio" name="opponent" value="" checked /><span>${escape(others[0]![0])}${others[0]![1] ? ` <small>${others[0]![1]}</small>` : ""}</span></label>`;
+      if (others.length === 1) lede.splice(1, 1);
+      writeLede();
+      $("axis").hidden = false;
+      $("axis").querySelector(".scale")!.innerHTML = [
+        [0.01, "100× slower"],
+        [0.1, "10×"],
+        [1, "even"],
+        [10, "10×"],
+        [100, "100×"],
+        [1000, "1,000× faster"],
+      ]
+        .map(
+          ([factor, label], index) =>
+            `<b${[1, 3, 4].includes(index) ? ' class="mid"' : ""} style="left:${placeOf(factor as number)}%">${label}</b>`
+        )
+        .join("");
+      $("outcome-label").hidden = false;
+      $("outcome").innerHTML = [
+        ["", "every result"],
+        ["ahead", `where ${escape(subject)} is faster`],
+        ["behind", `where ${escape(subject)} is slower`],
+        ["tie", "too close to call"],
+      ]
+        .map(([value, label]) => `<option value="${value}">${label}</option>`)
+        .join("");
+      $("key").hidden = false;
+
+      const tip = $("tip");
+      doc.addEventListener("pointermove", (event) => {
+        const mark = (event.target as HTMLElement).closest?.<HTMLElement>("[data-mark]");
+        tip.hidden = !mark;
+        if (!mark) return;
+        const scenario = scenarios[Number(mark.dataset["mark"])]!;
+        const duel = duelOf(scenario);
+        tip.textContent = duel
+          ? `${scenario.title}: ${duel.text} ${duel.outcome === "tie" ? "with" : "than"} ${duel.name}`
+          : scenario.title;
+        tip.style.left = `${Math.min(event.clientX + 12, (win?.innerWidth ?? 0) - tip.offsetWidth - 8)}px`;
+        tip.style.top = `${event.clientY + 18}px`;
+      });
+    }
+    /**
+     * Draws the chart again for the results that are shown.
+     */
+    const chart = (shows: (index: number) => boolean) => {
+      if (!compared) return;
+      const totals = { ahead: 0, tie: 0, behind: 0 };
+      for (const area of areaList) {
+        let races = 0;
+        let wins = 0;
+        for (const mark of area.querySelectorAll<HTMLElement>("[data-mark]")) {
+          const index = Number(mark.dataset["mark"]);
+          const duel = duelOf(scenarios[index]!);
+          mark.hidden = !duel || !shows(index);
+          if (!duel) continue;
+          races += 1;
+          if (opponent ? duel.outcome === "ahead" : scenarios[index]!.ranking.first) wins += 1;
+          mark.className = duel.outcome;
+          mark.style.left = `${placeOf(duel.factor)}%`;
+          if (!mark.hidden) totals[duel.outcome] += 1;
+        }
+        const end = area.querySelector<HTMLElement>(".area-summary")!;
+        end.textContent = races ? `${wins}/${races}` : "–";
+        end.title = races
+          ? `${subject} is ${opponent ? `faster than ${opponent}` : "first"} in ${wins} of ${races}`
+          : "Nothing to compare";
+        area.querySelector(".track")?.classList.toggle("none", opponent !== "" && !races);
+      }
+      $("axis-count").textContent = opponent ? "faster in" : "first in";
+      $("key").innerHTML = (
+        [
+          ["ahead", `${escape(subject)} is faster`],
+          ["tie", "too close to call"],
+          ["behind", `${escape(subject)} is slower`],
+        ] as const
+      )
+        .map(([kind, label]) => `<li><i class="${kind}"></i>${label}, <b>${totals[kind]}</b></li>`)
+        .join("");
+    };
 
     // NOTE: Every section starts collapsed. A search opens the sections with a match and hides the
     // cards and sections without one; clearing it puts each section back as it was when the search
@@ -637,8 +805,11 @@ export const render = (
       if (element.closest("[hidden]")) {
         const filter = $("filter") as HTMLInputElement;
         filter.value = "";
+        if (compared) ($("outcome") as HTMLSelectElement).value = "";
         filter.dispatchEvent(new (win?.Event ?? Event)("input"));
       }
+      const inside = element.closest<HTMLElement>(".more")?.closest<HTMLElement>(".card");
+      if (inside) expand(inside, true);
       for (
         let details = element.closest("details");
         details;
@@ -654,26 +825,60 @@ export const render = (
       area.querySelector(":scope > summary")?.addEventListener("click", () => {
         before?.set(area, !area.open);
       });
-    $("filter").addEventListener("input", (event) => {
-      const query = (event.target as HTMLInputElement).value.trim().toLowerCase();
-      if (query && !before) before = new Map(areaList.map((area) => [area, area.open]));
-      let shown = 0;
+    const search = () => {
+      const query = ($("filter") as HTMLInputElement).value.trim().toLowerCase();
+      const outcome = compared ? ($("outcome") as HTMLSelectElement).value : "";
+      const on = query !== "" || outcome !== "";
+      if (on && !before) before = new Map(areaList.map((area) => [area, area.open]));
+      const shows = (item: HTMLElement) =>
+        (!query ||
+          item.dataset["areaName"]!.includes(query) ||
+          item.dataset["search"]!.includes(query)) &&
+        (!outcome || duelOf(scenarios[Number(item.dataset["scenario"])]!)?.outcome === outcome);
+      const shown = new Set<number>();
       for (const area of areaList) {
         const cards = cardLists.get(area) ?? [];
-        const hits = cards.filter(
-          (item) =>
-            !query ||
-            item.dataset["areaName"]!.includes(query) ||
-            item.dataset["search"]!.includes(query)
-        );
-        for (const item of cards) item.hidden = !hits.includes(item);
-        area.hidden = !hits.length;
-        shown += hits.length ? 1 : 0;
-        if (query) area.open = hits.length > 0;
+        let hits = 0;
+        for (const item of cards) {
+          item.hidden = !shows(item);
+          if (item.hidden) continue;
+          hits += 1;
+          shown.add(Number(item.dataset["scenario"]));
+        }
+        area.hidden = !hits;
+        if (on) area.open = hits > 0;
         else if (before) area.open = before.get(area) ?? false;
       }
-      if (!query) before = null;
-      $("bench-none").hidden = !query || shown > 0;
+      if (!on) before = null;
+      $("bench-none").hidden = !on || shown.size > 0;
+      $("bench-count").textContent = on && shown.size ? plural(shown.size, "benchmark") : "";
+      chart((index) => shown.has(index));
+    };
+    $("filter").addEventListener("input", search);
+    $("outcome").addEventListener("change", search);
+    $("them").addEventListener("change", (event) => {
+      opponent = (event.target as HTMLInputElement).value;
+      for (const item of doc.querySelectorAll<HTMLElement>(".card"))
+        item.querySelector(".result")!.innerHTML = result(
+          scenarios[Number(item.dataset["scenario"])]!
+        );
+      for (const head of doc.querySelectorAll(".against-whom"))
+        head.textContent = opponent ? `Against ${opponent}` : `${subject} is`;
+      search();
+    });
+    chart(() => true);
+
+    // NOTE: `#kind=behind` and `#kind=tie` show only those results, the failing top links to them.
+    const kindFromHash = () => {
+      const kind = win?.location.hash.match(/^#kind=(ahead|behind|tie)$/)?.[1];
+      if (!kind || !compared) return;
+      ($("outcome") as HTMLSelectElement).value = kind;
+      search();
+    };
+    kindFromHash();
+    win?.addEventListener("hashchange", () => {
+      kindFromHash();
+      if (win.location.hash.startsWith("#kind=")) $("bill").scrollIntoView?.();
     });
 
     // NOTE: Profiles come after the page is drawn (`profiles.json` is the largest file), each
@@ -712,18 +917,16 @@ export const render = (
             row.append(doc.createElement("span"));
             continue;
           }
-          // NOTE: The whole row opens the flame graph, the label says so without hovering.
+          // NOTE: The button covers its whole row, so a click anywhere on it opens the flame graph.
           row.classList.add("flame-row");
-          row.setAttribute("role", "button");
-          row.tabIndex = 0;
-          row.setAttribute(
-            "aria-label",
-            `${task}, ${row.querySelector(".ops")?.firstChild?.textContent ?? ""} operations per second. Open its CPU and memory flame graph for ${scenario.title}`
-          );
-          const label = doc.createElement("span");
+          const label = doc.createElement("button");
+          label.type = "button";
           label.className = "flame-open";
-          label.setAttribute("aria-hidden", "true");
-          label.innerHTML = `${FLAME_ICON}<span>Profile</span>`;
+          label.textContent = "Profile";
+          label.setAttribute(
+            "aria-label",
+            `Profile of ${task}, ${row.querySelector(".ops")?.firstChild?.textContent?.trim() ?? ""} operations per second: CPU and memory flame graph for ${scenario.title}`
+          );
           row.append(label);
         }
       });
@@ -741,8 +944,17 @@ export const render = (
       jump.href = "#benchmarks";
       jump.textContent = "Flame graphs";
       nav.insertBefore(jump, nav.firstChild);
-      $("bench-lede").textContent =
-        `${config.descriptions.benchmarks} Click a library for its CPU and memory flame graph.`;
+      lede.push("Open a result and click a library for its CPU and memory flame graph.");
+      writeLede();
+      peek = (index) => {
+        const profile = matched.get(index);
+        const task =
+          profile?.tasks.find((item) => item.name === subject && item.cpu) ??
+          profile?.tasks.find((item) => item.cpu);
+        return task?.cpu?.stacks.length ? peekOf(report, task.name, task.cpu, subject) : "";
+      };
+      for (const item of doc.querySelectorAll<HTMLElement>(".card.open"))
+        drawDetail(Number(item.dataset["scenario"]), item);
 
       const setHash = (hash: string) => {
         if (!win) return;
@@ -776,18 +988,11 @@ export const render = (
         open(
           Number(row.closest<HTMLElement>(".card")?.dataset["scenario"]),
           row.dataset["task"] ?? "",
-          row
+          row.querySelector<HTMLElement>(".flame-open")
         );
       $("bench-body").addEventListener("click", (event) => {
-        const row = (event.target as HTMLElement).closest<HTMLElement>(".flame-row");
-        if (row) openRow(row);
-      });
-      $("bench-body").addEventListener("keydown", (event) => {
-        const target = event.target as HTMLElement;
-        if (!target.classList?.contains("flame-row")) return;
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        openRow(target);
+        const from = (event.target as HTMLElement).closest<HTMLElement>(".flame-row, .peek");
+        if (from) openRow(from);
       });
 
       // NOTE: `#profile=<benchmark>/<library>` opens that flame graph, e.g. from a shared link.
@@ -799,7 +1004,7 @@ export const render = (
           const task = decodeURIComponent(match[2]!);
           if (index === undefined) return;
           const row = doc.querySelector<HTMLElement>(
-            `.card[data-scenario="${index}"] .flame-row[data-task="${CSS_ESCAPE(task)}"]`
+            `.card[data-scenario="${index}"] .flame-row[data-task="${CSS_ESCAPE(task)}"] .flame-open`
           );
           reveal(row);
           row?.scrollIntoView?.({ block: "center" });
@@ -816,55 +1021,40 @@ export const render = (
   // Bundle size
   if (sizes) {
     $("size").hidden = false;
-    $("top").classList.add("split");
+    $("to-size").hidden = false;
+    $("two").classList.add("split");
     // NOTE: Per-item brotli sizes are estimates, each item's share of the minified bytes.
     const brotliOf = (bytes: number) => Math.round((bytes / sizes.total) * sizes.brotli);
-    // NOTE: Shades of the accent, darkest for the largest file.
-    const SHADES = [
-      "color-mix(in srgb, var(--accent), #000 37%)",
-      "color-mix(in srgb, var(--accent), #000 20%)",
-      "var(--accent)",
-      "color-mix(in srgb, var(--accent), #fff 25%)",
-      "color-mix(in srgb, var(--accent), #fff 43%)",
-      "color-mix(in srgb, var(--accent), #fff 60%)",
-      "color-mix(in srgb, var(--accent), #fff 77%)",
-    ];
-    const INKS = ["#fff", "#fff", "#fff", "#000", "#000", "#000", "#000"];
-
+    // NOTE: Tints of the accent, strongest for the largest file.
+    const TINTS = [42, 34, 27, 21, 16, 12, 9];
     const files = sizes.files
       .map(([name, items], index) => {
         const kids = items
           .map(([label, bytes]) => ({ label, bytes }))
           .toSorted((a, b) => b.bytes - a.bytes);
-        const at = Math.min(index, SHADES.length - 1);
         return {
           name,
           kids,
           bytes: kids.reduce((sum, kid) => sum + kid.bytes, 0),
-          color: SHADES[at]!,
-          ink: INKS[at]!,
+          color: `color-mix(in srgb, var(--mine) ${TINTS[Math.min(index, TINTS.length - 1)]}%, var(--sheet))`,
         };
       })
       .filter((file) => file.bytes > 0);
 
-    $("size-body").innerHTML = `<div class="size-figs">
-        <div><b>${kb(sizes.brotli)}</b><small>minified + brotli</small></div>
-        <div><b>${kb(sizes.total)}</b><small>minified</small></div>
-      </div>
-      <div class="treemap" id="treemap" role="img" aria-label="${escape(`Treemap of ${sizes.bundle} by source file and declaration`)}"></div>
-      <p class="size-tip" id="size-tip">Hover or tap a tile for its exact size.</p>
-      <div class="scroll"><table>
-        <thead><tr><th>File</th><th>Minified</th><th>≈ Brotli</th><th>Largest piece</th></tr></thead>
+    $("size-body").innerHTML =
+      `<p class="sub"><b>${kb(sizes.brotli)}</b> minified and brotlied, <b>${kb(sizes.total)}</b> minified.</p>
+      <div class="treemap" id="treemap" role="group" aria-label="${escape(`Treemap of ${sizes.bundle} by source file and declaration`)}"></div>
+      <p class="note" id="size-tip">Hover, tap or use the arrow keys for a piece's exact size.</p>
+      <table>
+        <thead><tr><th scope="col">File</th><th scope="col">Minified</th><th scope="col">≈ Brotli</th><th scope="col">Largest piece</th></tr></thead>
         <tbody>${files
           .map(
-            (
-              file
-            ) => `<tr><td><span class="swatch" style="background:${file.color}"></span>${escape(file.name)}</td>
-              <td>${file.bytes.toLocaleString("en")} B</td><td>${brotliOf(file.bytes).toLocaleString("en")} B</td>
-              <td>${escape(file.kids[0]?.label ?? "")} (${(file.kids[0]?.bytes ?? 0).toLocaleString("en")} B)</td></tr>`
+            (file) => `<tr><td><code>${escape(file.name)}</code></td>
+              <td>${count(file.bytes)} B</td><td>${count(brotliOf(file.bytes))} B</td>
+              <td><code>${escape(file.kids[0]?.label ?? "")}</code> ${count(file.kids[0]?.bytes ?? 0)} B</td></tr>`
           )
           .join("")}</tbody>
-      </table></div>`;
+      </table>`;
 
     const treemap = $("treemap");
     const draw = () => {
@@ -877,7 +1067,7 @@ export const render = (
         treemap.clientHeight
       )) {
         const { file } = region;
-        const head = region.w > 90 && region.h > 60 ? 22 : 0;
+        const head = region.w > 60 && region.h > 44 ? 20 : 0;
         for (const tile of squarify(
           file.kids.map((kid) => ({ value: kid.bytes, kid })),
           region.x,
@@ -886,14 +1076,14 @@ export const render = (
           region.h - head
         )) {
           const { kid } = tile;
-          const labelled = tile.w > Math.min(kid.label.length, 9) * 7.4 + 16 && tile.h > 40;
+          const labelled = tile.w > 48 && tile.h > 36;
           const tip = `${file.name} › ${kid.label}: ${kid.bytes.toLocaleString("en")} B minified, about ${brotliOf(kid.bytes)} B brotli (${((kid.bytes / sizes.total) * 100).toFixed(1)}%)`;
-          html += `<div class="tile" tabindex="0" data-tip="${escape(tip)}" style="left:${tile.x}px;top:${tile.y}px;width:${tile.w}px;height:${tile.h}px;background:${file.color};color:${file.ink}">${
+          html += `<div class="tile" role="img" aria-label="${escape(tip)}" tabindex="${html ? -1 : 0}" style="left:${tile.x.toFixed(1)}px;top:${tile.y.toFixed(1)}px;width:${tile.w.toFixed(1)}px;height:${tile.h.toFixed(1)}px;background:${file.color}">${
             labelled ? `<b>${escape(kid.label)}</b><span>${kid.bytes} B</span>` : ""
           }</div>`;
         }
         if (head)
-          html += `<div class="file" style="left:${region.x}px;top:${region.y}px;width:${region.w}px;background:${file.color};color:${file.ink}">${escape(file.name)} · ${kb(brotliOf(file.bytes))}</div>`;
+          html += `<div class="region" aria-hidden="true" style="left:${region.x.toFixed(1)}px;top:${region.y.toFixed(1)}px;width:${region.w.toFixed(1)}px">${escape(file.name)}</div>`;
       }
       treemap.innerHTML = html;
     };
@@ -901,32 +1091,114 @@ export const render = (
     else draw();
     const showTip = (event: Event) => {
       const tile = (event.target as HTMLElement).closest<HTMLElement>(".tile");
-      if (tile) $("size-tip").textContent = tile.dataset["tip"] ?? "";
+      if (tile) $("size-tip").textContent = tile.getAttribute("aria-label");
     };
     for (const type of ["pointerover", "focusin", "click"]) treemap.addEventListener(type, showTip);
-
-    verdict.push(`<span>${kb(sizes.brotli)} brotli.</span>`);
+    arrows(treemap, ".tile");
   }
 
   // Footer
+  const links = [
+    ...(config.vitestHtml
+      ? [{ label: "Open the full Vitest report", href: config.vitestHtml }]
+      : []),
+    ...config.links,
+    ...(tests ? [{ label: "tests.json", href: "./tests.json" }] : []),
+    ...(benchmarks ? [{ label: "benchmarks.json", href: "./benchmarks.json" }] : []),
+    ...(sizes ? [{ label: "sizes.json", href: "./sizes.json" }] : []),
+    ...(config.repository ? [{ label: "Source", href: config.repository }] : []),
+  ];
   const logo = config.logo
-    ? `<img src="${escape(config.logo.src)}" alt="${escape(config.logo.alt)}" height="64" />`
+    ? `<img src="${escape(config.logo.src)}" alt="${escape(config.logo.alt)}" height="40" />`
     : "";
-  $("footer").innerHTML = `${
+  $("footer").innerHTML = `<div class="about">${
     config.logo?.href && logo
       ? `<a href="${escape(config.logo.href)}" aria-label="${escape(config.logo.alt)}">${logo}</a>`
       : logo
-  }<p>${escape(config.footer)}${
-    config.repository ? ` <a href="${escape(config.repository)}">Source</a>` : ""
-  }</p>`;
+  }<p>${escape(config.footer)}</p></div><div class="data"><nav class="links" id="links" aria-label="Links">${links
+    .map(({ label, href }) => `<a href="${escape(href)}">${escape(label)}</a>`)
+    .join(
+      ""
+    )}</nav>${meta ? `<p>Node ${escape(meta.node)}, Vitest ${escape(meta.vitest)}</p>` : ""}</div>`;
 
-  $("verdict").innerHTML = verdict.join(" ") || "No results were published for this run.";
-
+  doc.body.classList.remove("loading");
+  // NOTE: The browser looked for a link's target before there was one, so the page goes there now. A
+  // reader who already moved stays where they are.
+  if (!data.moved) openTarget()?.scrollIntoView?.();
   if (profiles) attachProfiles?.(profiles);
   return { attachProfiles: (report) => attachProfiles?.(report) };
 };
 
-const FLAME_ICON = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8.6.5c.4 2.6 3.9 4.3 3.9 8.6a4.5 4.5 0 0 1-9 0c0-2 1-3.4 2.1-4.4.1 1.5.8 2.6 1.9 3.1C7 5.6 7.6 2.6 8.6.5Z"/></svg>`;
+/**
+ * Moves the focus between the pieces of a drawing with the arrow keys, so it is one stop for Tab.
+ */
+const arrows = (area: HTMLElement, pieces: string) =>
+  area.addEventListener("keydown", (event) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+    const at = (event.target as HTMLElement).closest<HTMLElement>(pieces);
+    if (!step || !at) return;
+    const all = [...area.querySelectorAll<HTMLElement>(pieces)];
+    const next = all[all.indexOf(at) + step];
+    if (!next) return;
+    event.preventDefault();
+    at.tabIndex = -1;
+    next.tabIndex = 0;
+    next.focus();
+  });
+
+/**
+ * The caliper around how many times faster the subject is, or slower, on a logarithmic ruler.
+ */
+const gaugeOf = ({ factor, outcome }: Duel): string => {
+  const times = Math.max(factor, 1 / factor);
+  const tens = Math.max(1, Math.ceil(Math.log10(times) - 0.001));
+  const at = (value: number) => 9 + (68 * Math.log10(value)) / tens;
+  let ruler = "";
+  for (let ten = 0; ten <= tens; ten++) {
+    const x = at(10 ** ten);
+    // NOTE: No number where the sliding jaw would cover it.
+    const covered = x - at(times) > -9 && x - at(times) < 14;
+    ruler += `<i style="left:${x}%;height:.65rem"></i>${covered ? "" : `<b style="left:${x}%">${count(10 ** ten)}×</b>`}`;
+    if (ten === tens) continue;
+    for (let part = 2; part < 10; part++) ruler += `<i style="left:${at(part * 10 ** ten)}%"></i>`;
+  }
+  return `<div class="gauge paper" aria-hidden="true"><div class="rule">${ruler}</div><div class="gap ${outcome}" style="left:${at(1)}%;width:${at(times) - at(1)}%"></div><img src="./assets/jaw-a.png" alt="" style="right:${100 - at(1)}%" /><img src="./assets/jaw-b.png" alt="" style="left:${at(times)}%" /></div>`;
+};
+
+/**
+ * A library's own code runs as a package of its name when its benchmarks import the built one.
+ */
+const groupOf = (node: FlameNode, subject: string | null): FrameGroup =>
+  node.group === "dependency" && subject && node.label.startsWith(`${subject}/`)
+    ? "own"
+    : node.group;
+
+/**
+ * A small flame graph of a task's CPU time in an opened result. The whole of it opens the dialog.
+ */
+const peekOf = (
+  report: ProfilesReport,
+  task: string,
+  flame: Flame,
+  subject: string | null
+): string => {
+  const root = flameTree(flame, report.frames, task);
+  let html = "";
+  let depth = 0;
+  const layout = (node: FlameNode, x: number) => {
+    const w = (node.value / root.value) * 100;
+    if (w < 1.5 || node.depth > 9) return;
+    depth = Math.max(depth, node.depth);
+    html += `<span class="fr ${node === root ? "root" : `${groupOf(node, subject)} h${hash(node.label)}`}" style="left:${x.toFixed(2)}%;width:${w.toFixed(2)}%;top:${node.depth * 22}px">${w > 8 ? escape(node.label) : ""}</span>`;
+    let left = x;
+    for (const child of [...node.children.values()].toSorted((a, b) => b.value - a.value)) {
+      layout(child, left);
+      left += (child.value / root.value) * 100;
+    }
+  };
+  layout(root, 0);
+  return `<div><button type="button" class="peek" data-task="${escape(task)}"><span>Where ${escape(task)} spends ${escape(microseconds(root.value / flame.calls))} a call. <span class="flame-open">Open the profile</span></span><span class="graph" aria-hidden="true" style="height:${(depth + 1) * 22}px">${html}</span></button></div>`;
+};
 
 /**
  * Escapes a value for a double-quoted CSS attribute selector.
@@ -1052,11 +1324,6 @@ const profileViewer = (
   let nodes: FlameNode[] = [];
   let returnTo: HTMLElement | null = null;
 
-  const groupOf = (node: FlameNode): FrameGroup =>
-    node.group === "dependency" && subject && node.label.startsWith(`${subject}/`)
-      ? "own"
-      : node.group;
-
   const draw = () => {
     if (!state) return;
     const { profile, task, kind } = state;
@@ -1106,11 +1373,11 @@ const profileViewer = (
           ? node.label
           : node.label === "(benchmark overhead)"
             ? `${node.label}: the bench function's own code, outside the measured library`
-            : `${node.label} (${GROUP_NAMES[groupOf(node)]})`;
+            : `${node.label} (${GROUP_NAMES[groupOf(node, subject)]})`;
       const tip = `${name}: ${share.toFixed(1)}%, ${perCall(node.value)} per call${
         node.children.size && node.self ? `, ${perCall(node.self)} in itself` : ""
       }`;
-      html += `<button type="button" class="fr ${node === root ? "root" : `${groupOf(node)} h${hash(node.label)}`}${
+      html += `<button type="button" class="fr ${node === root ? "root" : `${groupOf(node, subject)} h${hash(node.label)}`}${
         node === focus && node !== root ? " focus" : ""
       }" data-node="${index}" aria-label="${escape(tip)}" style="left:${x.toFixed(1)}px;top:${node.depth * ROW}px;width:${Math.max(w - 1, 1).toFixed(1)}px">${
         w > 36 ? escape(node.label) : ""
@@ -1213,11 +1480,18 @@ const profileViewer = (
   };
 };
 
-const load = async <T>(path: string): Promise<T | null> => {
+/**
+ * Reads a data file. A file that isn't there is null: a report has only the kinds of its runs.
+ */
+const load = async <T>(name: string, unread: string[]): Promise<T | null> => {
   try {
-    const response = await fetch(path, { cache: "no-store" });
-    return response.ok ? ((await response.json()) as T) : null;
+    const response = await fetch(`./${name}`, { cache: "no-store" });
+    // NOTE: Some hosts, S3 for one, answer 403 for a file that isn't there.
+    if (response.status >= 500) throw new Error(response.statusText);
+    if (!response.ok) return null;
+    return (await response.json()) as T;
   } catch {
+    unread.push(name);
     return null;
   }
 };
@@ -1227,14 +1501,18 @@ const load = async <T>(path: string): Promise<T | null> => {
  */
 export const start = async (doc: Document = document): Promise<void> => {
   const config = JSON.parse(doc.getElementById("report-config")?.textContent ?? "{}") as PageConfig;
-  const profiles = load<ProfilesReport>("./profiles.json");
+  const unread: string[] = [];
+  let moved = false;
+  for (const type of ["wheel", "touchmove", "pointerdown", "keydown"])
+    doc.addEventListener(type, () => (moved = true), { once: true, passive: true });
+  const profiles = load<ProfilesReport>("profiles.json", []);
   const [meta, tests, benchmarks, sizes] = await Promise.all([
-    load<Meta>("./meta.json"),
-    load<TestsReport>("./tests.json"),
-    load<BenchmarksReport>("./benchmarks.json"),
-    load<SizesReport>("./sizes.json"),
+    load<Meta>("meta.json", unread),
+    load<TestsReport>("tests.json", unread),
+    load<BenchmarksReport>("benchmarks.json", unread),
+    load<SizesReport>("sizes.json", unread),
   ]);
-  const view = render(doc, { config, meta, tests, benchmarks, sizes });
+  const view = render(doc, { config, meta, tests, benchmarks, sizes, unread, moved });
   const report = await profiles;
   if (report?.schema === "vitest-report/profiles") view.attachProfiles(report);
 };

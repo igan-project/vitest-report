@@ -1,6 +1,10 @@
 name: Package Pull Request 📦
 on:
+  # NOTE: Pushes to `main` publish a preview of every commit there; branches publish through their pull
+  # request only, a push to a branch with a pull request would otherwise publish the same commit twice.
   push:
+    branches:
+      - main
     paths:
       - "src/**"
       - "tsdown.config.ts"
